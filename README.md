@@ -1,6 +1,6 @@
 # Responsive Email Signature Template
 
-A modern, responsive email signature template in HTML designed for personal branding. Features include remote-hosted icons from Icons8 and GitHub, support for 11+ social platforms, and automatic scaling for desktop and mobile displays. The signature maintains even distribution across rows and adapts beautifully to any screen size.
+A responsive, dark-card email signature template in HTML for personal branding. Images are hosted from this repository, so they go live once changes are merged to `main`. It covers 11 social platforms and scales for desktop and mobile displays.
 
 ![Email Signature Example](example.png)
 
@@ -17,13 +17,14 @@ A modern, responsive email signature template in HTML designed for personal bran
 
 ## Features
 
-- ✅ **Two Versions**: Desktop (`signature.html`) and Mobile (`mobile_signature`) with device-specific messaging
-- ✅ **11 Social Platforms**: YouTube, Twitch, TikTok, Kick, Mastodon, Bluesky, Threads, GitHub, Discord, Matrix
-- ✅ **Remote Icons**: Uses Icons8 CDN for reliability and GitHub raw URLs for custom icons
-- ✅ **Auto-scaling Layout**: Links wrap naturally at ~5 per row for optimal distribution
-- ✅ **Responsive Design**: Media queries adjust sizing for mobile screens (≤480px)
-- ✅ **Even Spacing**: Consistent margins and separators maintain visual balance
-- ✅ **Profile Image**: Circular profile photo that scales from 80px to 60px on mobile
+- **Two versions**: Desktop (`signature.html`) and Mobile (`mobile_signature.html`) with device-specific messaging
+- **Dark card**: `#0F0F0F` background with a 4px amber (`#FBB03B`) left border and `#202020` dividers, so it reads the same in light and dark mail clients
+- **11 social platforms in one row**: Twitch, YouTube, Kick, Mastodon, Bluesky, TikTok, Instagram, Threads, Discord, Matrix, GitHub (Pixelfed removed until it is live)
+- **Amber PNG icons**: Simple Icons glyphs (CC0) rendered to 48x48 PNG and shown at 24x24, hosted in `icons/amber/`
+- **Mascot**: Renegade Tux hosted in `assets/` (unmodified 512px original plus a 160px resize), shown at 80px (60px on mobile)
+- **Two buttons**: "More Ways to Connect" and "Collaboration Info"
+- **Email-safe markup**: table layout, inline CSS, PNG images with width, height and alt text, no SVG, no JavaScript, no web-font dependency (Jost, Helvetica Neue, Arial stack)
+- **Responsive**: a small media query adjusts sizing at 480px and below
 
 ---
 
@@ -34,7 +35,7 @@ A modern, responsive email signature template in HTML designed for personal bran
    git clone https://github.com/ChiefGyk3D/email_signature.git
    ```
 
-2. Open either `signature.html` (desktop) or `mobile_signature` (mobile) in any code editor.
+2. Open either `signature.html` (desktop) or `mobile_signature.html` (mobile) in any code editor.
 
 ---
 
@@ -49,7 +50,7 @@ A modern, responsive email signature template in HTML designed for personal bran
 6. Save and test by sending yourself an email
 
 ### For Mobile Email Clients:
-1. Use `mobile_signature` which includes "Sent from Mobile, apologies for any typos" message
+1. Use `mobile_signature.html` which includes "Sent from Mobile, apologies for any typos" message
 2. Follow the same steps as desktop version
 
 > **Note**: Some email clients (Gmail, Outlook) may strip certain CSS. Always test your signature after installation.
@@ -58,78 +59,41 @@ A modern, responsive email signature template in HTML designed for personal bran
 
 ## Customization
 
-### Profile Image
-Replace the profile image URL with your own:
-\`\`\`html
-<img class="profile-img"
-     src="https://your-cdn.com/your-avatar.png" 
-     alt="Your Name" 
-     style="border-radius: 50%; width: 80px; height: 80px; display: block; margin: 0 auto;" />
-\`\`\`
+### Mascot
+Replace the image URL (keep explicit width and height):
+```html
+<img src="https://your-host.example/your-mascot-160.png" alt="Your mascot" width="80" height="80" style="display: block; border: 0;" />
+```
 
 ### Personal Text
-Update the greeting and name:
-\`\`\`html
-<p style="margin: 0; font-size: 1.2em; font-weight: bold; color: #000000;">
-  Your Greeting,
-</p>
-<p style="margin: 0; font-size: 1em; color: #000000;">
-  Your Name
-</p>
-\`\`\`
+Update the greeting, name and tagline in the three `<p>` tags of the right-hand cell.
 
 ### Social Links
-Update each link's \`href\` to point to your profiles:
-\`\`\`html
-<a href="https://youtube.com/@yourhandle" style="text-decoration: none; color: #000000;">
-  <img src="https://img.icons8.com/color/20/000000/youtube-play.png" alt="YouTube Icon" width="20" height="20" /> YouTube
-</a>
-\`\`\`
+Each icon is an `<a>` wrapping a 24x24 `<img>`. Update the `href` to your profile:
+```html
+<a href="https://youtube.com/@yourhandle"><img src="https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/youtube.png" alt="YouTube" width="24" height="24" /></a>
+```
 
-### Bottom Links
-Customize the two footer links:
-\`\`\`html
-<a href="https://your-link-site.com">More Ways to Connect</a>
-<a href="https://your-mediakit.com">Collaboration Info</a>
-\`\`\`
-
----
+### Buttons
+Edit the `href` and label of the two amber button links.
 
 ## Adding New Social Links
 
-### Using Icons8 (Recommended)
-1. Visit [Icons8](https://icons8.com) and search for your platform
-2. Get the CDN URL in 20x20 size: \`https://img.icons8.com/color/20/platform-name.png\`
-3. Add the new link following this pattern:
-   \`\`\`html
-   <span style="white-space: nowrap; display: inline-block; margin: 0 3px;">
-     <a href="https://platform.com/yourprofile" style="text-decoration: none; color: #000000; display: inline-flex; align-items: center; vertical-align: middle;">
-       <img src="https://img.icons8.com/color/20/platform.png" alt="Platform Icon" width="20" height="20" style="vertical-align: middle; margin-right: 3px;" /> Platform
-     </a>
-   </span>
-   <span style="color: #ccc; margin: 0 2px;">|</span>
-   \`\`\`
-
-### Using Custom Icons
-1. Add your 20x20 PNG icon to the \`icons/\` folder
-2. Push to GitHub and get the raw URL: \`https://raw.githubusercontent.com/yourusername/email_signature/main/icons/youricon.png\`
-3. Use the same HTML pattern as above with your custom URL
-
-### Layout Notes
-- Links automatically wrap at approximately 5 per row
-- The 11th link will create a third row automatically
-- No manual line breaks needed - the layout handles distribution
+1. Get a CC0 glyph from [Simple Icons](https://simpleicons.org).
+2. Set its fill to `#FBB03B` and render a 48x48 PNG with a transparent background.
+3. Put it in `icons/amber/`, then add an `<a><img width="24" height="24"></a>` to the icon row (keep the order consistent).
 
 ---
 
 ## Files Included
 
-- \`signature.html\` - Desktop email signature
-- \`mobile_signature\` - Mobile email signature with "Sent from Mobile" message
-- \`icons/\` - Directory containing custom icons (kick.png, matrix.png, etc.)
-- \`example.png\` - Screenshot showing the signature in action
-- \`LICENSE\` - MIT License
-- \`README.md\` - This file
+- `signature.html` - Desktop email signature
+- `mobile_signature.html` - Mobile email signature with "Sent from Mobile" message
+- `icons/amber/` - Amber 48x48 PNG icons for the 11 platforms (the older `icons/*.png` files are kept)
+- `assets/` - Renegade Tux mascot (512px original, 160px resize)
+- `example.png` - Older screenshot of the previous design
+- `LICENSE` - MIT License
+- `README.md` - This file
 
 ---
 
