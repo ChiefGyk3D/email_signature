@@ -66,7 +66,7 @@ Replace the image URL (keep explicit width and height):
 ```
 
 ### Personal Text
-Update the greeting, name and tagline in the three `<p>` tags of the right-hand cell.
+Update the greeting, name and tagline in the three `<p>` tags of the right-hand cell; the fourth `<p>` holds the bold amber website link under the tagline.
 
 ### Social Links
 Each icon is an `<a>` wrapping a 24x24 `<img>`. Update the `href` to your profile:
