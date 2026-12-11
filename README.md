@@ -17,6 +17,7 @@ A responsive, dark-card email signature template in HTML for personal branding. 
 
 ## Features
 
+- **Server-side variant**: `server_signature.html` is a compact copy for an Exchange Online mail flow rule (5000 character limit); see [docs/server-signature.md](docs/server-signature.md)
 - **Two versions**: Desktop (`signature.html`) and Mobile (`mobile_signature.html`) with device-specific messaging
 - **Dark card**: `#0F0F0F` background with a 4px amber (`#FBB03B`) left border and `#202020` dividers, so it reads the same in light and dark mail clients
 - **11 social platforms in one row**: Twitch, YouTube, Kick, Mastodon, Bluesky, TikTok, Instagram, Threads, Discord, Matrix, GitHub (Pixelfed removed until it is live)
