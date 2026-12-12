@@ -1,0 +1,4 @@
+# One line per person: slug|Display name|desktop source file|mobile source file|short card text
+# The slug becomes the page path (/slug/). Source files live in the repo root.
+chiefgyk3d|ChiefGyk3D (Moshe)|signature.html|mobile_signature.html|Dark card with the Renegade Tux mascot and social icons.
+jxstdev|JxstDev (Derek)|jxstdev_signature.html|jxstdev_mobile_signature.html|Signature with social links, desktop and mobile versions.

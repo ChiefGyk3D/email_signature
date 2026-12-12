@@ -1,93 +1,146 @@
 #!/usr/bin/env bash
-# Build the static signature copy page into dist/ (or $DIST).
-# The signature is read from mobile_signature.html at build time, never duplicated.
+# Build the static signature site into dist/ (or $DIST):
+#   index.html (landing), <slug>/index.html per person, copy.js, _headers.
+# People come from scripts/people.txt. Signatures are read from the source files
+# at build time and inserted verbatim, never duplicated.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="${DIST:-$ROOT/dist}"
-SRC="$ROOT/mobile_signature.html"
-[ -f "$SRC" ] || { echo "missing $SRC" >&2; exit 1; }
-rm -f "$DIST/index.html" "$DIST/copy.js" "$DIST/_headers"
+PEOPLE="${PEOPLE_FILE:-$ROOT/scripts/people.txt}"
+[ -f "$PEOPLE" ] || { echo "missing $PEOPLE" >&2; exit 1; }
+rm -f -- "$DIST/index.html" "$DIST/copy.js" "$DIST/_headers"
 mkdir -p "$DIST"
 
-python3 -I - "$SRC" "$DIST" <<'PY'
-import sys, pathlib
-src, dist = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-sig = src.read_bytes()
-head = """<!DOCTYPE html>
+python3 -I - "$ROOT" "$DIST" "$PEOPLE" <<'PY'
+import sys, pathlib, re, html
+root, dist, people_file = (pathlib.Path(a) for a in sys.argv[1:4])
+people = []
+for line in people_file.read_text().splitlines():
+    if not line.strip() or line.lstrip().startswith("#"):
+        continue
+    f = line.split("|")
+    if len(f) != 5 or not re.fullmatch(r"[a-z0-9-]+", f[0]):
+        sys.exit("bad people line: %r" % line)
+    people.append(dict(slug=f[0], name=f[1], desktop=f[2], mobile=f[3], blurb=f[4]))
+if not people:
+    sys.exit("no people in %s" % people_file)
+
+CSS = """
+  html { background: #0F0F0F; color-scheme: dark; }
+  body { margin: 0; padding: 20px 16px 48px; background: #0F0F0F; color: #E8E8E8; font: 18px/1.5 -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 26px; line-height: 1.25; color: #FFFFFF; margin: 0 0 12px; }
+  h2 { font-size: 22px; line-height: 1.25; color: #FFFFFF; margin: 28px 0 12px; }
+  ol { padding-left: 24px; margin: 0 0 20px; }
+  li { margin: 0 0 8px; }
+  a { color: #FBB03B; }
+  .card { border: 1px solid #3A3A3A; border-radius: 8px; padding: 16px; margin: 0 0 16px; background: #1A1A1A; }
+  .card h2 { margin-top: 0; }
+  .card p { margin: 0 0 12px; }
+  .btn, .copy { display: block; box-sizing: border-box; width: 100%; min-height: 56px; margin: 0 0 12px; padding: 14px 16px; font-size: 20px; line-height: 1.2; font-weight: bold; font-family: inherit; text-align: center; text-decoration: none; color: #000000; background: #FBB03B; border: 0; border-radius: 8px; }
+  .btn:focus-visible, .copy:focus-visible, a:focus-visible { outline: 3px solid #FFFFFF; outline-offset: 3px; }
+  .status { min-height: 28px; margin: 0 0 20px; color: #FBB03B; font-weight: bold; }
+  #signature-desktop, #signature-mobile { overflow-x: auto; padding: 4px 0; }
+  .note { margin: 0 0 20px; }
+  .back { display: inline-block; min-height: 56px; line-height: 56px; margin: 0 0 8px; }
+"""
+
+def page(title, body):
+    """body is bytes; returns the full page as bytes."""
+    head = ("""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Copy my mobile email signature</title>
-<style>
-  html { background: #0F0F0F; color-scheme: dark; }
-  body { margin: 0; padding: 20px 16px 48px; background: #0F0F0F; color: #E8E8E8; font: 18px/1.5 -apple-system, "Helvetica Neue", Arial, sans-serif; }
-  main { max-width: 640px; margin: 0 auto; }
-  h1 { font-size: 26px; line-height: 1.25; color: #FFFFFF; margin: 0 0 12px; }
-  ol { padding-left: 24px; margin: 0 0 20px; }
-  li { margin: 0 0 8px; }
-  button { display: block; width: 100%; min-height: 56px; margin: 0 0 12px; padding: 12px 16px; font-size: 20px; line-height: 1.2; font-weight: bold; font-family: inherit; color: #000000; background: #FBB03B; border: 0; border-radius: 8px; }
-  button:focus-visible { outline: 3px solid #FFFFFF; outline-offset: 3px; }
-  #status { min-height: 28px; margin: 0 0 20px; color: #FBB03B; font-weight: bold; }
-  #signature { overflow-x: auto; padding: 4px 0; }
-</style>
+<title>%s</title>
+<style>%s</style>
 </head>
 <body>
 <main>
-<h1>Copy the mobile signature</h1>
-<ol>
-<li>Tap Copy signature below.</li>
-<li>In Outlook mobile, open Settings, then your account, then Signature.</li>
-<li>Clear the box, press and hold, and tap Paste.</li>
-</ol>
-<button type="button" id="copy">Copy signature</button>
-<p id="status" role="status" aria-live="polite"></p>
-<div id="signature">""".encode()
-tail = b"""</div><!--/signature-->
-</main>
+""" % (html.escape(title), CSS)).encode()
+    tail = b"""</main>
 <script src="/copy.js" defer></script>
 </body>
 </html>
 """
-(dist / "index.html").write_bytes(head + sig + tail)
+    return head + body + tail
+
+# landing
+cards = ""
+for p in people:
+    cards += ('<section class="card">\n<h2>%s</h2>\n<p>%s</p>\n'
+              '<a class="btn" href="/%s/">Open %s signatures</a>\n</section>\n'
+              % (html.escape(p["name"]), html.escape(p["blurb"]), p["slug"], html.escape(p["name"])))
+landing = """<h1>Email signatures</h1>
+<ol>
+<li>Pick your name below.</li>
+<li>Tap Copy on the version you need.</li>
+<li>Paste it into your email app signature box.</li>
+</ol>
+%s<p>Source on <a href="https://github.com/ChiefGyk3D/email_signature">GitHub</a>.</p>
+""" % cards
+(dist / "index.html").write_bytes(page("Email signatures", landing.encode()))
+
+def block(kind, label, src, p):
+    sig = (root / src).read_bytes()
+    head = ('<h2>%s signature</h2>\n'
+            '<button type="button" class="copy" data-copy-target="signature-%s" data-status-target="status-%s">Copy %s signature</button>\n'
+            '<p class="status" id="status-%s" role="status" aria-live="polite"></p>\n'
+            '<div id="signature-%s">' % (label, kind, kind, kind, kind, kind))
+    return head.encode() + sig + ('</div><!--/signature-%s-->\n' % kind).encode()
+
+for p in people:
+    pre = ('<a class="back" href="/">All people</a>\n<h1>%s</h1>\n'
+           '<p class="note">On a phone, paste the MOBILE version into Outlook mobile. '
+           'Outlook mobile may flatten some styling.</p>\n' % html.escape(p["name"])).encode()
+    body = pre + block("desktop", "Desktop", p["desktop"], p) + block("mobile", "Mobile", p["mobile"], p)
+    d = dist / p["slug"]
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "index.html").write_bytes(page(p["name"] + " email signatures", body))
 PY
 
 cat > "$DIST/copy.js" <<'JS'
 (function () {
   'use strict';
-  var button = document.getElementById('copy');
-  var sig = document.getElementById('signature');
-  var status = document.getElementById('status');
   var FAIL = 'Select the signature and copy it by hand';
 
-  function say(msg) { status.textContent = msg; }
+  function wire(button) {
+    var sig = document.getElementById(button.getAttribute('data-copy-target'));
+    var status = document.getElementById(button.getAttribute('data-status-target'));
+    if (!sig || !status) { return; }
 
-  function fallback() {
-    try {
-      var range = document.createRange();
-      range.selectNodeContents(sig);
-      var sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(range);
-      say(document.execCommand('copy') ? 'Copied' : FAIL);
-    } catch (e) {
-      say(FAIL);
+    function say(msg) { status.textContent = msg; }
+
+    function fallback() {
+      try {
+        var range = document.createRange();
+        range.selectNodeContents(sig);
+        var sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        say(document.execCommand('copy') ? 'Copied' : FAIL);
+      } catch (e) {
+        say(FAIL);
+      }
     }
+
+    button.addEventListener('click', function () {
+      var html = sig.innerHTML;
+      var text = sig.innerText || sig.textContent;
+      if (navigator.clipboard && window.ClipboardItem && navigator.clipboard.write) {
+        navigator.clipboard.write([new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([text], { type: 'text/plain' })
+        })]).then(function () { say('Copied'); }, fallback);
+      } else {
+        fallback();
+      }
+    });
   }
 
-  button.addEventListener('click', function () {
-    var html = sig.innerHTML;
-    var text = sig.innerText || sig.textContent;
-    if (navigator.clipboard && window.ClipboardItem && navigator.clipboard.write) {
-      navigator.clipboard.write([new ClipboardItem({
-        'text/html': new Blob([html], { type: 'text/html' }),
-        'text/plain': new Blob([text], { type: 'text/plain' })
-      })]).then(function () { say('Copied'); }, fallback);
-    } else {
-      fallback();
-    }
-  });
+  var buttons = document.querySelectorAll('button[data-copy-target]');
+  for (var i = 0; i < buttons.length; i++) { wire(buttons[i]); }
 }());
 JS
 
