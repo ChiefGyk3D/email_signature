@@ -168,6 +168,8 @@ def check_html(label, text):
     al.close()
     if al.rawdata:
         al.bad("unparsed input left at the end (an unclosed tag?)")
+    if text.count("<!--") != text.count("-->"):
+        al.bad("a comment is not closed (or a stray --> is present)")
     if text.count("<") != al.parsed:
         al.bad("%d '<' characters but %d tags or comments parsed" % (text.count("<"), al.parsed))
 
