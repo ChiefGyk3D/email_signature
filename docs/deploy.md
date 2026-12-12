@@ -8,25 +8,38 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
 
 ## How a deploy works
 
-1. `gate` waits for the `CI green` check run of `ci.yml` on this exact commit
-   (`scripts/wait-for-ci-green.sh`, no result in 25 minutes fails), then finds
-   the successful push run of `ci.yml` for that commit. The commit is
-   `github.sha`, fixed when the run starts, so a later push cannot swap what is
-   deployed.
-2. `verify` downloads that run's `signature-site` artifact, requires exactly
-   `index.html`, `copy.js` and `_headers` (nothing Pages would run or route),
-   runs `SKIP_BUILD=1 DIST=site bash scripts/check-site.sh` on the download, and
-   uploads it as `site-verified`. No secret exists in this job.
+1. `gate` resolves ONE run: the push run of `ci.yml` on this exact commit on the
+   default branch (`scripts/wait-for-ci-green.sh`). It waits for that run to end
+   (no result in 25 minutes fails) and for the `CI green` check run in that
+   run's own check suite, then outputs the run id. A `workflow_dispatch`,
+   scheduled or pull request run of `ci.yml` on the same commit cannot decide.
+   The commit is `github.sha`, fixed when the run starts, so a later push cannot
+   swap what is deployed.
+2. `verify` downloads the `signature-site` artifact of exactly that run id and
+   runs `SKIP_BUILD=1 DIST=site bash scripts/check-site.sh`. That first requires
+   the exact file set from `scripts/site-manifest.sh`: `index.html`, `copy.js`,
+   `_headers` and `<slug>/index.html` for each person in `scripts/people.txt`,
+   with no other file, directory or symlink. Then it checks hosts against
+   `scripts/allowed-hosts.txt` and the signatures against an element and
+   attribute allowlist, and uploads the result as `site-verified`. No secret.
 3. `deploy` is the only job with `id-token: write`. Before any secret exists it
    installs Wrangler from `deploy/package-lock.json` (`npm ci --ignore-scripts`),
-   downloads `site-verified` and re-runs the same checks. Then it fetches the
-   credentials from Doppler over OIDC, creates the project if missing
-   (`scripts/ensure-pages-project.sh`), and runs `wrangler pages deploy`. The job
-   runs harden-runner in `block` mode with an explicit, unmeasured allow-list. If
-   a host is missing, the first run blocks it and the log names it (nothing was
-   sent): add `host:443` to `allowed-endpoints` and re-run.
-4. `smoke` runs `scripts/smoke-site.sh https://signature.chiefgyk3d.app` with
-   `SMOKE_HEADERS_FILE` set to the downloaded `_headers`. No credentials.
+   downloads `site-verified` and re-runs the same check. Then it fetches the
+   credentials from Doppler over OIDC. From that point no script of the
+   repository runs, only the pinned `deploy/node_modules/.bin/wrangler`
+   (`pages project list --json`, `pages project create` when the project is not
+   listed, then `pages deploy`); `scripts/test-deploy-workflow.sh` fails if a
+   later step runs a repository path. The job runs harden-runner in `block` mode
+   with an explicit, unmeasured allow-list. If a host is missing, the first run
+   blocks it and the log names it (nothing was sent): add `host:443` to
+   `allowed-endpoints` and re-run.
+4. `smoke` runs `scripts/smoke-site.sh https://signature.chiefgyk3d.app site`
+   with the downloaded artifact. Every page and `copy.js` served must match the
+   artifact's sha256; the CSP comes from the artifact's `_headers`. No credentials.
+
+Each job checks out only the files its scripts read (sparse checkout);
+`scripts/test-sparse-checkout.sh` runs each script in a directory holding only
+that list and fails if a file is missing.
 
 ## Repository variables (not secrets)
 

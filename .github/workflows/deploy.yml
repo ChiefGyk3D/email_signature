@@ -5,13 +5,17 @@
 # much smaller; to be replaced by the shared GYST pages-deploy workflow.
 #
 # Four jobs, each with only the permissions it needs:
-#   gate    waits for the `CI green` check run of ci.yml on this commit and
-#           finds that run's id. Reads checks and runs; holds no secret.
-#   verify  downloads the `signature-site` artifact of that CI run, re-checks
-#           it, and re-uploads it as `site-verified`. No secret.
+#   gate    resolves ONE push run of ci.yml on this commit, waits for it and for
+#           its own `CI green` check run, and outputs that run's id. Reads
+#           checks and runs; holds no secret.
+#   verify  downloads the `signature-site` artifact of exactly that run,
+#           requires the exact file set, re-checks it, and re-uploads it as
+#           `site-verified`. No secret.
 #   deploy  the only job that holds credentials (id-token: write). Re-checks
-#           the download before any secret exists, then publishes it.
-#   smoke   checks the live site. No credentials.
+#           the download before any secret exists, then publishes it. After the
+#           credentials load it runs only the pinned Wrangler, never a script
+#           from the checkout.
+#   smoke   checks the live site against the verified artifact. No credentials.
 name: Deploy
 
 on:
@@ -56,31 +60,18 @@ jobs:
           sparse-checkout: scripts/wait-for-ci-green.sh
           sparse-checkout-cone-mode: false
 
-      - name: Wait for CI green
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: scripts/wait-for-ci-green.sh "$REPO" "$SHA"
-
-      # The artifact must come from the push run of ci.yml on this exact commit.
-      - name: Find the CI run for this commit
+      # One run decides: ci.yml, event push, default branch, this commit. A
+      # workflow_dispatch run of ci.yml on the same commit cannot approve it. The
+      # script writes that run's id to the step output; the artifact is
+      # downloaded from exactly that run.
+      - name: Wait for CI green and take the run id
         id: run
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          id="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=push&status=success&per_page=100" \
-            --jq "[.workflow_runs[] | select(.head_sha == \"${SHA}\" and .head_branch == \"${DEFAULT_BRANCH}\")] | sort_by(.run_started_at) | last | .id // empty")"
-          if ! [[ "$id" =~ ^[0-9]+$ ]]; then
-            echo "::error title=Deploy::no successful push run of ci.yml found for ${SHA}. Push the commit to main so CI runs on it, then re-run."
-            exit 1
-          fi
-          echo "id=${id}" >> "$GITHUB_OUTPUT"
+        run: scripts/wait-for-ci-green.sh "$REPO" "$SHA"
 
   verify:
     name: Verify the CI build
@@ -100,9 +91,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Every file check-site.sh reads: the manifest script, the people list,
+          # the reviewed host list and the signature sources it compares to.
+          # scripts/test-sparse-checkout.sh fails if one is missing here.
           sparse-checkout: |
-            /mobile_signature.html
             /scripts/check-site.sh
+            /scripts/site-manifest.sh
+            /scripts/people.txt
+            /scripts/allowed-hosts.txt
+            /*signature.html
           sparse-checkout-cone-mode: false
 
       - name: Download the CI build
@@ -157,20 +154,23 @@ jobs:
             raw.githubusercontent.com:443
             results-receiver.actions.githubusercontent.com:443
 
-      # Repository code before the credentials load: check-site.sh (reads the
-      # download, no network). After: ensure-pages-project.sh only (two curl
-      # calls, inputs validated first, no package loaded). Everything installs
+      # Repository code runs only BEFORE the credentials load: check-site.sh
+      # (reads the download, no network). After them only the pinned Wrangler
+      # binary from deploy/node_modules runs; scripts/test-deploy-workflow.sh
+      # fails if a later step runs a repository path. Everything installs
       # before any secret exists, from the lockfile with install scripts off,
       # so a package never sees the token.
-      - name: Check out the Wrangler lockfile and the two scripts
+      - name: Check out the Wrangler lockfile and the check scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
             /deploy/
-            /mobile_signature.html
             /scripts/check-site.sh
-            /scripts/ensure-pages-project.sh
+            /scripts/site-manifest.sh
+            /scripts/people.txt
+            /scripts/allowed-hosts.txt
+            /*signature.html
           sparse-checkout-cone-mode: false
 
       - name: Set up Node.js (Wrangler needs 22 or newer)
@@ -244,14 +244,32 @@ jobs:
           fi
           echo "Cloudflare credentials present (values not shown)."
 
-      # Account > Cloudflare Pages > Edit includes creating a project.
-      # Idempotent: an existing project is left alone.
+      # Account > Cloudflare Pages > Edit includes creating a project. Only the
+      # pinned Wrangler runs here. Idempotent without guessing an error text:
+      # list the projects (`pages project list --json` prints one object per
+      # project with a "Project Name" key) and create the project only when it is
+      # not listed. A failed list or an unparsable answer stops the job.
       - name: Ensure the Pages project exists
         env:
           CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
           PRODUCTION_BRANCH: ${{ github.event.repository.default_branch }}
-        run: scripts/ensure-pages-project.sh
+        run: |
+          set -euo pipefail
+          listing="$(deploy/node_modules/.bin/wrangler pages project list --json)"
+          rc=0
+          printf '%s' "$listing" | jq -e --arg n "$CLOUDFLARE_PAGES_PROJECT" 'any(.[]; .["Project Name"] == $n)' >/dev/null || rc=$?
+          case "$rc" in
+            0) echo "Pages project $CLOUDFLARE_PAGES_PROJECT already exists." ;;
+            1)
+              echo "Pages project $CLOUDFLARE_PAGES_PROJECT is missing; creating it."
+              deploy/node_modules/.bin/wrangler pages project create "$CLOUDFLARE_PAGES_PROJECT" --production-branch "$PRODUCTION_BRANCH"
+              ;;
+            *)
+              echo "::error title=Deploy::could not read the Pages project list"
+              exit 1
+              ;;
+          esac
 
       - name: Publish with Wrangler
         env:
@@ -285,7 +303,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: /scripts/smoke-site.sh
+          sparse-checkout: |
+            /scripts/smoke-site.sh
+            /scripts/site-manifest.sh
+            /scripts/people.txt
           sparse-checkout-cone-mode: false
 
       - name: Download the verified build
@@ -294,7 +315,7 @@ jobs:
           name: site-verified
           path: site
 
+      # The live bytes must equal the verified artifact; its _headers holds the
+      # expected CSP.
       - name: Smoke test
-        env:
-          SMOKE_HEADERS_FILE: site/_headers
-        run: bash scripts/smoke-site.sh "$SITE_URL"
+        run: bash scripts/smoke-site.sh "$SITE_URL" site

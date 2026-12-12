@@ -18,7 +18,7 @@ bash scripts/check-site.sh       # builds, then checks every page against its so
 bash scripts/test-check-site.sh  # proves the check fails on planted defects
 ```
 
-The check fails if a source file holds a `<script>`, or a `<style>` block while the CSP lacks `style-src 'unsafe-inline'`. A `<style>` block is allowed by today's CSP and reported as a NOTE (Outlook mobile may strip it).
+The check fails if a source file uses an element or attribute outside an allowlist (no `meta`, `base`, `link`, frames, forms, `svg`, scripts or `on*` attributes), links to a host not in `scripts/allowed-hosts.txt`, or holds a `<style>` block while the CSP lacks `style-src 'unsafe-inline'`. CSS may use `@media` and plain-word comments between rules; escapes, other at-rules and URL-taking functions fail. A `<style>` block is allowed by today's CSP and reported as a NOTE (Outlook mobile may strip it).
 
 ## Add a person
 
@@ -33,6 +33,8 @@ Content-Security-Policy: default-src 'none'; img-src https://raw.githubuserconte
 ```
 
 `style-src 'unsafe-inline'` is needed because the signature is email HTML that styles itself with inline `style` attributes. Scripts stay locked to `'self'`, with no inline script.
+
+`img-src` stays `https://raw.githubusercontent.com` only (owner decision), so preview images that JxstDev's signature loads from other hosts show as broken on this page; the signature pasted into a mail client is unchanged.
 
 ## Deploy
 
