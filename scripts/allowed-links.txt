@@ -7,8 +7,9 @@
 # path or host boundary (/ ? # or the end), or the entry itself ends in /.
 # https://github.com/chiefgyk3d matches https://github.com/chiefgyk3d/repo but
 # not https://github.com/chiefgyk3d-evil. Entries must be https and name a host
-# listed in allowed-hosts.txt. A link may not hold a "." or ".." path segment or
-# an encoded dot, slash or backslash. mailto: and tel: stay refused.
+# listed in allowed-hosts.txt. A URL may not hold a backslash, a "." or ".." segment or
+# an encoded dot, slash or backslash, and browser normalization may not change it.
+# mailto: and tel: stay refused.
 # Seeded 2026-12-12 from the four signature source files; nothing else added.
 https://bsky.app/profile/chiefgyk3d.com
 https://chiefgyk3d.com

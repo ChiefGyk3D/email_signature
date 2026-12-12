@@ -253,7 +253,13 @@ else echo "PASS: missing allowed-hosts.txt detected"; fi
 cp "$ROOT/scripts/allowed-hosts.txt" "$S/scripts/allowed-hosts.txt"
 
 # Link prefixes (scripts/allowed-links.txt): an anchor must start with a listed
-# prefix, on a path or host boundary. The host list alone is not enough.
+# prefix, on a path or host boundary. The host list alone is not enough. A
+# browser reads a backslash as a slash, decodes percent escapes and removes dot
+# segments, so a URL that normalization would change is refused outright.
+TAB="$(printf '\t')"
+CR="$(printf '\r')"
+NL='
+'
 for el in '<a href="https://github.com/attacker/repo">x</a>' '<a href="https://github.com/chiefgyk3d-evil">x</a>' \
     '<a href="https://github.com/chiefgyk3dX/repo">x</a>' '<a href="https://github.com/">x</a>' \
     '<a href="https://chiefgyk3d.com.evil.example/">x</a>' '<a href="https://github.com.evil.example/chiefgyk3d">x</a>' \
@@ -261,6 +267,19 @@ for el in '<a href="https://github.com/attacker/repo">x</a>' '<a href="https://g
     '<a href="https://github.com/chiefgyk3d/%2e%2e/attacker/repo">x</a>' '<a href="https://github.com/chiefgyk3d/%2E%2e/attacker">x</a>' \
     '<a href="https://github.com/chiefgyk3d/./x">x</a>' '<a href="https://github.com/chiefgyk3d%2fx">x</a>' \
     '<a href="https://github.com/chiefgyk3d\\x">x</a>' '<a href="https://www.youtube.com/watch?v=x">x</a>' \
+    '<a href="https://github.com/chiefgyk3d\..\attacker/repo">x</a>' '<a href="https://github.com\chiefgyk3d">x</a>' \
+    '<a href="https://github.com/chiefgyk3d/%2E%2E/attacker">x</a>' '<a href="https://github.com/chiefgyk3d/%2F%2e%2e/x">x</a>' \
+    '<a href="https://github.com/chiefgyk3d/a%5cb">x</a>' '<a href="https://github.com/chiefgyk3d/a%5Cb">x</a>' \
+    '<a href="https://github.com/chiefgyk3d/a/..">x</a>' '<a href="https://github.com/chiefgyk3d/a/.">x</a>' \
+    '<a href="https://github.com/chiefgyk3d?next=%2e%2e">x</a>' \
+    "<a href=\"https://github.com/chiefgyk3d/a${TAB}b\">x</a>" "<a href=\"https://github.com/chiefgyk3d/a${NL}b\">x</a>" \
+    "<a href=\"https://github.com/chiefgyk3d/a${CR}b\">x</a>" '<a href="https://github.com/chiefgyk3d/a b">x</a>' \
+    '<a href="https://github.com@evil.example/">x</a>' '<a href="https://github.com:pw@evil.example/">x</a>' \
+    '<a href="https://github.com/chiefgyk3d ">x</a>' '<a href=" https://github.com/chiefgyk3d">x</a>' \
+    '<a href="https://github.com/chiefgyk3d/a%20b">x</a>' '<a href="https://github.com/chiefgyk3d/%61">x</a>' \
+    '<img src="https://github.com/x/%2e%2e/y.png" alt="x" width="1" height="1">' '<img src="https://github.com/x\y.png" alt="x" width="1" height="1">' \
+    '<img src="https://github.com/x/../y.png" alt="x" width="1" height="1">' '<img src="https://github.com/x/a%2fb.png" alt="x" width="1" height="1">' \
+    '<p style="background:url(https://github.com/x/%2e%2e/y.png)">x</p>' '<p style="background:url(https://github.com/x\y.png)">x</p>' \
     '<a href="mailto:someone@example.com">x</a>' '<a href="tel:+15555550100">x</a>'; do
     reset_src
     printf '%s\n' "$el" >>"$S/mobile_signature.html"

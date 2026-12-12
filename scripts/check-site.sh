@@ -12,6 +12,7 @@ if ! m="$(PEOPLE_FILE="$PEOPLE" bash "$ROOT/scripts/site-manifest.sh" verify "$D
 fi
 exec python3 -I - "$ROOT" "$DIST" "$PEOPLE" <<'PY'
 import sys, re, pathlib
+from urllib.parse import unquote
 from html.parser import HTMLParser
 root, dist, people_file = (pathlib.Path(a) for a in sys.argv[1:4])
 errs, notes = [], []
@@ -79,12 +80,37 @@ else:
 
 ENCODED_DOT_SLASH = re.compile(r"%(2e|2f|5c)", re.I)
 
+def browser_normalize(v):
+    """What a browser makes of an http(s) URL path: backslash is a slash, percent
+    escapes are decoded, dot segments are removed. Percent escapes are decoded everywhere; the rest only in the path."""
+    head, rest = re.match(r"([^?#]*)(.*)$", v, re.S).groups()
+    head = unquote(head.replace("\\", "/"))
+    out = []
+    for seg in head.split("/"):
+        if seg == "..":
+            if len(out) > 3:
+                out.pop()
+        elif seg != ".":
+            out.append(seg)
+    return "/".join(out) + unquote(rest)
+
+def normalization_problem(what, v):
+    """None when the browser would read the URL exactly as written."""
+    if "\\" in v:
+        return "%s URL %s holds a backslash (a browser reads it as a slash)" % (what, v[:60])
+    if ENCODED_DOT_SLASH.search(v):
+        return "%s URL %s holds a percent-encoded dot, slash or backslash" % (what, v[:60])
+    if any(seg in (".", "..") for seg in re.split(r"[?#]", v, maxsplit=1)[0].split("/")[3:]):
+        return "%s URL %s holds a dot segment" % (what, v[:60])
+    if browser_normalize(v) != v:
+        return "%s URL %s is changed by browser normalization" % (what, v[:60])
+    return None
+
 def link_problem(v):
     """Why this anchor URL is not on the reviewed list, or None. v is already a plain https URL on an allowed host."""
-    v = v.strip()
-    path = re.split(r"[?#]", v, maxsplit=1)[0].split("/")[3:]
-    if ENCODED_DOT_SLASH.search(v) or any(seg in (".", "..") for seg in path):
-        return "link %s holds a dot segment or an encoded dot, slash or backslash" % v[:60]
+    p = normalization_problem("link", v)
+    if p:
+        return p
     for pre in links:
         if v.startswith(pre) and (pre.endswith("/") or len(v) == len(pre) or v[len(pre)] in "/?#"):
             return None
@@ -95,16 +121,15 @@ def url_problem(k, v, relative_ok):
     squeezed = CTRL.sub("", v)
     if BAD_SCHEME.match(squeezed):
         return "%s URL with a %s scheme" % (k, squeezed.split(":", 1)[0].lower())
-    if squeezed != v.strip():
+    if squeezed != v:
         return "%s URL with whitespace or control characters" % k
-    v = v.strip()
     if URL_ANY.match(v):
         m = HTTPS.match(v)
         if not m:
             return "%s URL %s is not a plain https URL" % (k, v[:60])
         if m.group(1).lower() not in allowed:
             return "disallowed host %s in %s" % (m.group(1).lower(), k)
-        return None
+        return normalization_problem(k, v)
     return None if relative_ok else "%s URL %s is not an https URL" % (k, v[:60])
 
 # Elements and attributes a source signature may use. Everything else fails.
