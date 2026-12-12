@@ -1,32 +1,30 @@
 #!/usr/bin/env bash
 # Test for scripts/wait-for-ci-green.sh. No network: GH_BIN points at a stub
-# that replays one canned check-runs answer per call from a sequence file (the
-# last line repeats).
+# that replays one canned workflow-runs answer and one canned check-runs answer
+# per poll from two sequence files (the last line repeats).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 script="$root/scripts/wait-for-ci-green.sh"
-mkdir -p "$root/tmp"
-work="$(mktemp -d "$root/tmp/wait-ci.XXXXXX")"
-trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
 
-# The stub answers like `gh api --paginate <check-runs url> [--jq FILTER]`: it
-# builds the check-runs JSON from a spec line and, when --jq is given, applies
-# that filter with jq -r, so the real script's filter is what gets tested.
-# Field names (name, app.slug, started_at, id, status, conclusion, check_suite.id
-# and, for check-suites, head_branch, head_sha, pull_requests) are those of the
-# GitHub check-runs and check-suites endpoints.
+# The stub answers like `gh api --paginate <url> [--jq FILTER]`: it builds the
+# JSON of the workflow-runs endpoint (.../actions/workflows/ci.yml/runs) or of
+# the check-runs endpoint (.../commits/<sha>/check-runs) from a spec line and,
+# when --jq is given, applies that filter with jq -r, so the real script's
+# filters are what get tested. Field names are those of the GitHub REST API.
 cat >"$work/gh-stub" <<'STUB'
 #!/usr/bin/env bash
-# Replays line N of $STUB_SEQ on each check-runs call N (the last line
-# repeats). A line is check runs separated by "|", each
-# "name~app-slug~id~started_at~status~conclusion[~suite[~suite-id]]" ("G" stands for the
-# name `CI green`). The optional suite says where the run's check suite came
-# from: main (default), pr (pull request on main), other (another branch),
-# sha (another commit). The optional suite-id (default: the run id) lets two
-# runs share one suite. "ERR" makes the call fail; an empty line means no check
-# runs. A check-suites/<id> call answers for the run with that id on the
-# current line (suite id = run id) and does not advance the counter.
+# Poll N reads line N of $STUB_RUNS (workflow runs) and line N of $STUB_CHECKS
+# (check runs); the last line repeats. N counts workflow-runs calls.
+#   STUB_RUNS line: runs separated by "|", each
+#     id~started_at~status~conclusion~event~branch~suite~sha~prs
+#   defaults for blank trailing fields: event push, branch main, suite = id,
+#   sha = the commit under test, prs 0 (a number of pull requests).
+#   STUB_CHECKS line: check runs separated by "|", each
+#     name~app-slug~suite~status~conclusion      ("G" stands for `CI green`)
+# "ERR" makes the call fail; an empty line means nothing listed.
 url=""
 filter=""
 while [[ $# -gt 0 ]]; do
@@ -38,34 +36,43 @@ while [[ $# -gt 0 ]]; do
 done
 n=0
 [[ -f "$STUB_COUNT" ]] && n="$(cat "$STUB_COUNT")"
-if [[ "$url" != */check-suites/* ]]; then
+if [[ "$url" == */actions/workflows/ci.yml/runs* ]]; then
     n=$((n + 1))
     echo "$n" >"$STUB_COUNT"
+    [[ -z "${STUB_URL_LOG:-}" ]] || echo "$url" >>"$STUB_URL_LOG"
+    file="$STUB_RUNS"
+elif [[ "$url" == */commits/*/check-runs* ]]; then
+    file="$STUB_CHECKS"
+else
+    echo "stub: unexpected url $url" >&2
+    exit 1
 fi
-total="$(wc -l <"$STUB_SEQ")"
+((n < 1)) && n=1
+total="$(wc -l <"$file")"
 ((n > total)) && n="$total"
-line="$(sed -n "${n}p" "$STUB_SEQ")"
+line="$(sed -n "${n}p" "$file")"
 [[ "$line" == ERR ]] && exit 1
-if [[ "$url" == */check-suites/* ]]; then
-    id="${url##*/}"
-    [[ -z "${STUB_SUITE_LOG:-}" ]] || echo "$id" >>"$STUB_SUITE_LOG"
-    json="$(printf '%s\n' "$line" | tr '|' '\n' | jq -R -s --argjson id "$id" '
-      [split("\n")[] | select(length > 0) | split("~") | select(((.[7] // .[2]) | tonumber) == $id)][0] as $r
-      | ($r[6] // "main") as $k
-      | {id: $id, app: {slug: "github-actions"},
-         head_branch: (if $k == "other" then "feature-x" else "main" end),
-         head_sha: (if $k == "sha" then "ffffffffffffffffffffffffffffffffffffffff" else "0123abc0000000000000000000000000000000ff" end),
-         pull_requests: (if $k == "pr" then [{number: 5}] else [] end)}')"
+full="0123abc0000000000000000000000000000000ff"
+if [[ "$file" == "$STUB_RUNS" ]]; then
+    json="$(printf '%s\n' "$line" | tr '|' '\n' | jq -R -s --arg full "$full" '
+      {workflow_runs: [split("\n")[] | select(length > 0) | split("~") | {
+        id: (.[0] | tonumber),
+        run_started_at: (if .[1] == "" then null else .[1] end),
+        status: .[2],
+        conclusion: (if .[3] == "" then null else .[3] end),
+        event: (if (.[4] // "") == "" then "push" else .[4] end),
+        head_branch: (if (.[5] // "") == "" then "main" else .[5] end),
+        check_suite_id: (if (.[6] // "") == "" then (.[0] | tonumber) else (.[6] | tonumber) end),
+        head_sha: (if (.[7] // "") == "" then $full else .[7] end),
+        pull_requests: [range(0; ((.[8] // "0") | tonumber))] | map({number: 5})}]}')"
 else
     json="$(printf '%s\n' "$line" | tr '|' '\n' | jq -R -s '
       {check_runs: [split("\n")[] | select(length > 0) | split("~") | {
         name: (if .[0] == "G" then "CI green" else .[0] end),
         app: {slug: .[1]},
-        id: (.[2] | tonumber),
-        check_suite: {id: ((.[7] // .[2]) | tonumber)},
-        started_at: (if .[3] == "" then null else .[3] end),
-        status: .[4],
-        conclusion: (if .[5] == "" then null else .[5] end)}]}')"
+        check_suite: {id: (.[2] | tonumber)},
+        status: .[3],
+        conclusion: (if .[4] == "" then null else .[4] end)}]}')"
 fi
 if [[ -n "$filter" ]]; then
     printf '%s\n' "$json" | jq -r "$filter"
@@ -76,15 +83,18 @@ STUB
 chmod +x "$work/gh-stub"
 
 failures=0
+other="ffffffffffffffffffffffffffffffffffffffff"
 
-# run_case <name> <want-rc> <want-text> <timeout> <seq-line>...
+# run_case <name> <want-rc> <want-text> <timeout> <runs-seq|-> <checks-seq|->
+# A sequence is lines joined with "@@".
 run_case() {
     local name="$1" want_rc="$2" want_text="$3" timeout="$4" out rc=0
-    shift 4
-    printf '%s\n' "$@" >"$work/seq"
-    rm -f "$work/count"
-    out="$(GH_BIN="$work/gh-stub" STUB_SEQ="$work/seq" STUB_COUNT="$work/count" \
-        WAIT_TIMEOUT_SECONDS="$timeout" POLL_INTERVAL_SECONDS=1 \
+    printf '%s\n' "${5//@@/$'\n'}" >"$work/runs"
+    printf '%s\n' "${6//@@/$'\n'}" >"$work/checks"
+    rm -f "$work/count" "$work/gho"
+    : >"$work/gho"
+    out="$(GH_BIN="$work/gh-stub" STUB_RUNS="$work/runs" STUB_CHECKS="$work/checks" STUB_COUNT="$work/count" \
+        GITHUB_OUTPUT="$work/gho" WAIT_TIMEOUT_SECONDS="$timeout" POLL_INTERVAL_SECONDS=1 \
         "$script" owner/repo 0123abc 2>&1)" || rc=$?
     if [[ $rc -eq $want_rc && "$out" == *"$want_text"* ]]; then
         echo "ok: $name"
@@ -94,114 +104,92 @@ run_case() {
         failures=$((failures + 1))
     fi
 }
+# has_output <name> <expected GITHUB_OUTPUT content>
+has_output() {
+    if [[ "$(cat "$work/gho")" == "$2" ]]; then
+        echo "ok: $1"
+    else
+        echo "FAIL: $1 (GITHUB_OUTPUT was '$(cat "$work/gho")', wanted '$2')"
+        failures=$((failures + 1))
+    fi
+}
 
-# Shorthand: a run by the GitHub Actions app, named `CI green`.
-ga="G~github-actions"
 t1="2026-10-25T10:00:00Z"
 t2="2026-10-25T10:05:00Z"
+G="G~github-actions"
 
-run_case success 0 "is green" 5 "$ga~1~$t1~completed~success"
-run_case failure 1 "concluded failure" 5 "$ga~1~$t1~completed~failure"
-run_case cancelled 1 "concluded cancelled" 5 "$ga~1~$t1~completed~cancelled"
-run_case timeout 1 "timed out" 2 "$ga~1~$t1~queued~" "$ga~1~$t1~in_progress~"
-run_case never-appears 1 "timed out" 2 ""
-run_case appears-later 0 "is green" 10 "" "" "$ga~1~$t1~in_progress~" "$ga~1~$t1~completed~success"
-run_case transient-error 0 "is green" 10 "ERR" "$ga~1~$t1~completed~success"
-# The newest run decides, not any historical success.
+# The push run succeeded and its own `CI green` check run agrees.
+run_case success 0 "run-id=11" 5 "11~$t1~completed~success" "$G~11~completed~success"
+has_output "the run id is written to GITHUB_OUTPUT" "id=11"
+run_case failed-run 1 "concluded failure" 5 "11~$t1~completed~failure" "$G~11~completed~success"
+run_case cancelled-run 1 "concluded cancelled" 5 "11~$t1~completed~cancelled" ""
+run_case never-appears 1 "no push run of ci.yml" 2 "" ""
+run_case running-then-green 0 "run-id=11" 10 \
+    "11~$t1~queued~@@11~$t1~in_progress~@@11~$t1~completed~success" "$G~11~completed~success"
+run_case still-running-times-out 1 "timed out" 2 "11~$t1~in_progress~" ""
+run_case transient-runs-error 0 "run-id=11" 10 "ERR@@11~$t1~completed~success" "$G~11~completed~success"
+# The check run may be listed a moment after the run ends: wait for it.
+run_case check-run-appears-late 0 "run-id=11" 10 "11~$t1~completed~success" ""$'@@'"$G~11~completed~success"
+run_case check-run-never-appears 1 "timed out" 2 "11~$t1~completed~success" ""
+run_case check-run-failed 1 "concluded failure" 5 "11~$t1~completed~success" "$G~11~completed~failure"
+# The check run must be the one in THIS run's suite.
+run_case check-run-from-another-suite 1 "timed out" 2 "11~$t1~completed~success" "$G~99~completed~success"
+run_case check-run-other-app 1 "timed out" 2 "11~$t1~completed~success" "G~some-other-app~11~completed~success"
+run_case check-run-other-name 1 "timed out" 2 "11~$t1~completed~success" "Other~github-actions~11~completed~success"
+# A same-SHA workflow_dispatch (or schedule, or pull request) run cannot decide.
+run_case dispatch-success-alone 1 "no push run of ci.yml" 2 \
+    "21~$t2~completed~success~workflow_dispatch" "$G~21~completed~success"
+run_case dispatch-success-newer-than-push-failure 1 "concluded failure" 5 \
+    "11~$t1~completed~failure|21~$t2~completed~success~workflow_dispatch" "$G~11~completed~failure|$G~21~completed~success"
+run_case dispatch-failure-newer-than-push-success 0 "run-id=11" 5 \
+    "11~$t1~completed~success|21~$t2~completed~failure~workflow_dispatch" "$G~11~completed~success|$G~21~completed~failure"
+run_case dispatch-running-ignored 0 "run-id=11" 5 \
+    "11~$t1~completed~success|21~$t2~in_progress~~workflow_dispatch" "$G~11~completed~success"
+run_case schedule-success-alone 1 "no push run of ci.yml" 2 \
+    "21~$t2~completed~success~schedule" "$G~21~completed~success"
+run_case pull-request-run-ignored 1 "no push run of ci.yml" 2 \
+    "21~$t2~completed~success~pull_request" "$G~21~completed~success"
+# The artifact id is the push run's, never the dispatch run's, even when the
+# dispatch run is newer, green and its check run is the only one listed.
+run_case push-id-not-dispatch-id 0 "run-id=11" 5 \
+    "21~$t2~completed~success~workflow_dispatch|11~$t1~completed~success" "$G~21~completed~success|$G~11~completed~success"
+has_output "the id written is the push run's" "id=11"
+# Branch, commit and pull-request binding of the push run itself.
+run_case push-other-branch 1 "no push run of ci.yml" 2 "11~$t1~completed~success~push~feature-x" "$G~11~completed~success"
+run_case push-other-sha 1 "no push run of ci.yml" 2 "11~$t1~completed~success~push~main~~$other" "$G~11~completed~success"
+run_case push-with-pull-request 1 "no push run of ci.yml" 2 "11~$t1~completed~success~push~main~~~1" "$G~11~completed~success"
+# Several push runs on one commit: the newest decides, in any listing order.
 run_case older-success-newer-failure 1 "concluded failure" 5 \
-    "$ga~1~$t1~completed~success|$ga~2~$t2~completed~failure"
-run_case older-failure-newer-success 0 "is green" 5 \
-    "$ga~1~$t1~completed~failure|$ga~2~$t2~completed~success"
-# Order in the response does not matter.
+    "11~$t1~completed~success|12~$t2~completed~failure" "$G~11~completed~success"
+run_case older-failure-newer-success 0 "run-id=12" 5 \
+    "11~$t1~completed~failure|12~$t2~completed~success" "$G~12~completed~success"
 run_case newest-listed-first 1 "concluded failure" 5 \
-    "$ga~2~$t2~completed~failure|$ga~1~$t1~completed~success"
-# Same start time: the higher id is newer.
+    "12~$t2~completed~failure|11~$t1~completed~success" "$G~11~completed~success"
 run_case tie-broken-by-id 1 "concluded failure" 5 \
-    "$ga~7~$t1~completed~success|$ga~9~$t1~completed~failure"
-# A newest run still running keeps waiting, even over an older success.
+    "7~$t1~completed~success|9~$t1~completed~failure" "$G~7~completed~success"
 run_case newest-in-progress-waits 1 "timed out" 2 \
-    "$ga~1~$t1~completed~success|$ga~2~$t2~in_progress~"
-run_case newest-queued-waits 1 "timed out" 2 \
-    "$ga~1~$t1~completed~failure|$ga~2~$t2~queued~"
-run_case newest-in-progress-then-green 0 "is green" 10 \
-    "$ga~1~$t1~completed~failure|$ga~2~$t2~in_progress~" \
-    "$ga~1~$t1~completed~failure|$ga~2~$t2~in_progress~" \
-    "$ga~1~$t1~completed~failure|$ga~2~$t2~completed~success"
-# A queued run with no start time yet counts as the newest.
+    "11~$t1~completed~success|12~$t2~in_progress~" "$G~11~completed~success"
 run_case unstarted-is-newest 1 "timed out" 2 \
-    "$ga~1~$t1~completed~success|$ga~2~~queued~"
-# Only the GitHub Actions app counts: a success from another app does not.
-run_case other-app-only 1 "timed out" 2 "$ga~1~$t1~queued~|X~some-other-app~3~$t2~completed~success"
-run_case other-app-success-alone 1 "timed out" 2 "G~some-other-app~3~$t1~completed~success"
-# A newer other-app run neither hides nor replaces the Actions result.
-run_case other-app-newer-success-ignored 1 "concluded failure" 5 \
-    "$ga~1~$t1~completed~failure|G~some-other-app~3~$t2~completed~success"
-# Suite binding. Each run's check suite must be the default branch's push
-# suite for this commit (not a pull request, not another branch, not another
-# commit). A run whose suite is not bound is untrusted and IGNORED: it is never
-# decisive in either direction. (An earlier version failed the gate when the
-# newest run was untrusted; that let any newer run from another suite deny a
-# deploy, so those cases changed meaning on purpose.)
-run_case suite-default-branch 0 "is green" 5 "$ga~1~$t1~completed~success~main"
-# Availability: a newer untrusted FAILURE does not deny a trusted success.
-run_case untrusted-newer-failure-pr 0 "is green" 5 \
-    "$ga~1~$t1~completed~success~main|$ga~2~$t2~completed~failure~pr"
-run_case untrusted-newer-failure-branch 0 "is green" 5 \
-    "$ga~1~$t1~completed~success~main|$ga~2~$t2~completed~failure~other"
-run_case untrusted-newer-failure-sha 0 "is green" 5 \
-    "$ga~1~$t1~completed~success~main|$ga~2~$t2~completed~failure~sha"
-# An untrusted SUCCESS never rescues a trusted failure.
-run_case untrusted-newer-success-pr 1 "concluded failure" 5 \
-    "$ga~1~$t1~completed~failure~main|$ga~2~$t2~completed~success~pr"
-run_case untrusted-newer-success-branch 1 "concluded failure" 5 \
-    "$ga~1~$t1~completed~failure~main|$ga~2~$t2~completed~success~other"
-run_case untrusted-newer-success-sha 1 "concluded failure" 5 \
-    "$ga~1~$t1~completed~failure~main|$ga~2~$t2~completed~success~sha"
-# Only untrusted runs: wait, then fail without naming run content.
-run_case only-untrusted-pr 1 "no trusted 'CI green' run" 2 "$ga~1~$t1~completed~success~pr"
-run_case only-untrusted-branch 1 "no trusted 'CI green' run" 2 "$ga~1~$t1~completed~success~other"
-run_case only-untrusted-sha 1 "no trusted 'CI green' run" 2 "$ga~1~$t1~completed~success~sha"
-# A trusted run that appears later is still found.
-run_case trusted-appears-later 0 "is green" 10 \
-    "$ga~1~$t1~completed~success~pr" \
-    "$ga~1~$t1~completed~success~pr|$ga~2~$t2~completed~success~main"
-# A trusted newest run in progress waits, even over an older untrusted success.
-run_case trusted-in-progress-untrusted-older-success 1 "timed out" 2 \
-    "$ga~1~$t1~completed~success~pr|$ga~2~$t2~in_progress~~main"
-# An untrusted run still running does not make the gate wait.
-run_case untrusted-in-progress-ignored 0 "is green" 5 \
-    "$ga~1~$t1~completed~success~main|$ga~2~$t2~in_progress~~pr"
-# Among trusted runs the newest decides, as before.
-run_case trusted-older-success-newer-failure 1 "concluded failure" 5 \
-    "$ga~1~$t1~completed~success~main|$ga~2~$t2~completed~failure~main"
-run_case trusted-older-failure-newer-success 0 "is green" 5 \
-    "$ga~1~$t1~completed~failure~main|$ga~2~$t2~completed~success~main"
+    "11~$t1~completed~success|12~~queued~" "$G~11~completed~success"
+# A suite id shared with another run does not let that run's check decide.
+run_case check-in-sibling-suite 1 "timed out" 2 \
+    "11~$t1~completed~success~push~main~50" "$G~12~completed~success"
+run_case check-in-own-suite 0 "run-id=11" 5 \
+    "11~$t1~completed~success~push~main~50" "$G~50~completed~success"
 
-# Two runs in one suite: the suite is looked up once, not once per run and not
-# once per poll.
-printf '%s\n' "$ga~1~$t1~completed~success~main~77|$ga~2~$t2~completed~success~main~77" >"$work/seq"
-rm -f "$work/count" "$work/suite-log"
-rc=0
-GH_BIN="$work/gh-stub" STUB_SEQ="$work/seq" STUB_COUNT="$work/count" STUB_SUITE_LOG="$work/suite-log" \
-    WAIT_TIMEOUT_SECONDS=5 POLL_INTERVAL_SECONDS=1 "$script" owner/repo 0123abc >/dev/null 2>&1 || rc=$?
-if [[ $rc -eq 0 && "$(wc -l <"$work/suite-log")" -eq 1 ]]; then
-    echo "ok: one suite lookup for two runs in the same suite"
+# The query itself is bound to ci.yml, the push event, the commit and the branch.
+printf '%s\n' "11~$t1~completed~success" >"$work/runs"
+printf '%s\n' "$G~11~completed~success" >"$work/checks"
+rm -f "$work/count" "$work/urls"
+GH_BIN="$work/gh-stub" STUB_RUNS="$work/runs" STUB_CHECKS="$work/checks" STUB_COUNT="$work/count" STUB_URL_LOG="$work/urls" \
+    WAIT_TIMEOUT_SECONDS=5 POLL_INTERVAL_SECONDS=1 "$script" owner/repo 0123abc >/dev/null 2>&1 || true
+if grep -q 'actions/workflows/ci.yml/runs?head_sha=0123abc&event=push&branch=main' "$work/urls"; then
+    echo "ok: the run is looked up by workflow, commit, event and branch"
 else
-    echo "FAIL: suite lookups: rc=$rc, calls=$(wc -l <"$work/suite-log" 2>/dev/null || echo none), wanted rc=0 and 1 call"
+    echo "FAIL: run lookup url: $(cat "$work/urls" 2>/dev/null)"
     failures=$((failures + 1))
 fi
-# The cache holds across polls: still running for three polls, one lookup.
-printf '%s\n' "$ga~1~$t1~in_progress~~main" "$ga~1~$t1~in_progress~~main" "$ga~1~$t1~in_progress~~main" "$ga~1~$t1~completed~success~main" >"$work/seq"
-rm -f "$work/count" "$work/suite-log"
-rc=0
-GH_BIN="$work/gh-stub" STUB_SEQ="$work/seq" STUB_COUNT="$work/count" STUB_SUITE_LOG="$work/suite-log" \
-    WAIT_TIMEOUT_SECONDS=10 POLL_INTERVAL_SECONDS=1 "$script" owner/repo 0123abc >/dev/null 2>&1 || rc=$?
-if [[ $rc -eq 0 && "$(wc -l <"$work/suite-log")" -eq 1 ]]; then
-    echo "ok: the suite answer is cached across polls"
-else
-    echo "FAIL: cache across polls: rc=$rc, calls=$(wc -l <"$work/suite-log" 2>/dev/null || echo none)"
-    failures=$((failures + 1))
-fi
+
 # Branch names are validated.
 rc=0
 DEFAULT_BRANCH='bad branch' "$script" owner/repo 0123abc >/dev/null 2>&1 || rc=$?
@@ -211,14 +199,12 @@ else
     echo "FAIL: bad branch name gave rc=$rc, wanted 2"
     failures=$((failures + 1))
 fi
-# A differently named check run is ignored.
-run_case other-name-ignored 1 "timed out" 2 "Other~github-actions~4~$t1~completed~success"
 
 # A concluded failure must return at once, not after the timeout.
-printf '%s\n' "$ga~1~$t1~completed~failure" >"$work/seq"
+printf '%s\n' "11~$t1~completed~failure" >"$work/runs"
 rm -f "$work/count"
 start=$SECONDS
-GH_BIN="$work/gh-stub" STUB_SEQ="$work/seq" STUB_COUNT="$work/count" \
+GH_BIN="$work/gh-stub" STUB_RUNS="$work/runs" STUB_CHECKS="$work/checks" STUB_COUNT="$work/count" \
     WAIT_TIMEOUT_SECONDS=30 POLL_INTERVAL_SECONDS=5 "$script" owner/repo 0123abc >/dev/null 2>&1 || true
 if ((SECONDS - start < 4)); then
     echo "ok: failure is immediate"

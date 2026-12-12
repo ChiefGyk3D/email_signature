@@ -75,13 +75,33 @@ def url_problem(k, v, relative_ok):
 # Elements and attributes a source signature may use. Everything else fails.
 OK_TAGS = set("table thead tbody tfoot tr td th div span p a img br hr strong b em i ul ol li h1 h2 h3 h4 style".split())
 OK_ATTRS = set("style class href src alt width height role border cellpadding cellspacing valign align bgcolor target rel title".split())
-STYLE_BAD = re.compile(r"@import|expression\s*\(|behaviou?r\s*:|-moz-binding|javascript:|vbscript:", re.I)
+STYLE_BAD = re.compile(r"image-set\s*\(|cross-fade\s*\(|element\s*\(|expression\s*\(|behaviou?r|-moz-binding|javascript:|vbscript:|\bsrc\s*\(", re.I)
 
 def style_problem(text):
+    # No CSS escapes, no at-rules and no comments: with those a token can be
+    # spelled so that a browser reads something other than what a regex saw.
+    if "\\" in text:
+        return "style holds a CSS escape (backslash)"
+    # @media is the one at-rule the sources use (it cannot load anything); any
+    # other @ (@import, @font-face, @namespace, ...) fails.
+    if re.search(r"@(?!media\b)", text, re.I):
+        return "style holds an at-rule other than @media"
+    # A comment is allowed only between rules (after start, { } or ;) and only as
+    # plain words. It is removed before anything else is looked at, and any /*
+    # left over (inside a token, a value or a url) fails.
+    text = re.sub(r"(^|[{};])(\s*)/\*[A-Za-z0-9 ,._-]*\*/", r"\1\2", text)
+    if "/*" in text:
+        return "style holds a CSS comment inside a rule or with other than plain words"
     if STYLE_BAD.search(text):
-        return "style holds @import, expression(), behavior or a script URL"
-    for u in re.findall(r"url\(\s*['\"]?([^'\")]*)", text, re.I):
-        p = url_problem("css url()", u, False)
+        return "style holds image-set, cross-fade, element, expression, behavior, -moz-binding or a script URL"
+    # Every url() token and every quoted string that looks like a URL is a URL.
+    urls = re.findall(r"url\(\s*['\"]?([^'\")]*)", text, re.I)
+    for dq, sq in re.findall(r"\"([^\"]*)\"|'([^']*)'", text):
+        q = dq or sq
+        if re.match(r"\s*[a-z][a-z0-9+.-]*:|\s*//", q, re.I):
+            urls.append(q)
+    for u in urls:
+        p = url_problem("css url", u, False)
         if p:
             return p
     return None
@@ -89,10 +109,11 @@ def style_problem(text):
 class Allow(HTMLParser):
     def __init__(s, name):
         super().__init__(convert_charrefs=True)
-        s.name, s.in_style = name, False
+        s.name, s.in_style, s.parsed = name, False, 0
     def bad(s, msg):
-        errs.append("source %s: %s" % (s.name, msg))
+        errs.append("%s: %s" % (s.name, msg))
     def handle_starttag(s, tag, attrs):
+        s.parsed += 1
         if tag not in OK_TAGS:
             s.bad("element <%s> is not allowed" % tag)
         s.in_style = tag == "style"
@@ -116,22 +137,39 @@ class Allow(HTMLParser):
         s.handle_starttag(tag, attrs)
         s.in_style = False
     def handle_endtag(s, tag):
+        s.parsed += 1
         if tag == "style":
             s.in_style = False
     def handle_data(s, data):
+        if "<" in data:
+            s.bad("text holds an unparsed '<' (unclosed tag at the end of the input?)")
         if s.in_style:
             p = style_problem(data)
             if p:
                 s.bad(p)
     def handle_comment(s, data):
+        s.parsed += 1
         if "<" in data or "[if" in data.lower() or "]>" in data:
             s.bad("comment holds markup or a conditional block")
     def handle_decl(s, decl):
+        s.parsed += 1
         s.bad("declaration <!%s> is not allowed" % decl[:20])
     def handle_pi(s, data):
+        s.parsed += 1
         s.bad("processing instruction is not allowed")
     def unknown_decl(s, data):
+        s.parsed += 1
         s.bad("CDATA or conditional section is not allowed")
+
+def check_html(label, text):
+    """Run the element and attribute allowlist over text, as a browser would parse it."""
+    al = Allow(label)
+    al.feed(text)
+    al.close()
+    if al.rawdata:
+        al.bad("unparsed input left at the end (an unclosed tag?)")
+    if text.count("<") != al.parsed:
+        al.bad("%d '<' characters but %d tags or comments parsed" % (text.count("<"), al.parsed))
 
 sources = {}
 for slug, d, m in people:
@@ -141,7 +179,7 @@ for slug, d, m in people:
             errs.append("missing source file " + name); continue
         data = p.read_bytes()
         sources[(slug, kind)] = data
-        al = Allow(name); al.feed(data.decode("utf-8", "replace")); al.close()
+        check_html("source " + name, data.decode("utf-8", "replace"))
         low = data.lower()
         if b"<script" in low:
             errs.append("source %s contains a <script>" % name)
@@ -184,8 +222,11 @@ for slug, _, _ in people:
         i, j = page.find(a), page.find(b)
         if i < 0 or j < 0 or page.count(a) != 1 or page.count(b) != 1 or j < i:
             errs.append("%s: signature-%s markers not found exactly once" % (slug, kind))
-        elif (slug, kind) in sources and page[i + len(a):j] != sources[(slug, kind)]:
-            errs.append("%s: signature-%s differs from its source file" % (slug, kind))
+        else:
+            region = page[i + len(a):j]
+            check_html("%s %s page signature" % (slug, kind), region.decode("utf-8", "replace"))
+            if (slug, kind) in sources and region != sources[(slug, kind)]:
+                errs.append("%s: signature-%s differs from its source file" % (slug, kind))
         if ('data-copy-target="signature-%s"' % kind).encode() not in page:
             errs.append("%s: no copy button for signature-%s" % (slug, kind))
 

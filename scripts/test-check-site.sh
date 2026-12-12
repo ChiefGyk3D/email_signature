@@ -65,6 +65,27 @@ expect_fail "signature block on landing"; rebuild; expect_pass "restored after l
 rm -f "$DIST/copy.js"
 expect_fail "missing copy.js"; rebuild; expect_pass "restored after missing copy.js"
 
+# the allowlist also runs over the signature regions of the BUILT pages
+python3 -I - "$DIST/chiefgyk3d/index.html" <<'PY'
+import sys
+p = sys.argv[1]
+d = open(p, "rb").read()
+i = d.index(b'<div id="signature-desktop">') + len(b'<div id="signature-desktop">')
+open(p, "wb").write(d[:i] + b'<meta http-equiv="refresh" content="0;url=https://attacker.example/">' + d[i:])
+PY
+chk || true
+if grep -q "chiefgyk3d desktop.*<meta> is not allowed" "$W/out"; then echo "PASS: planted <meta> in a built signature region detected by the allowlist"; else echo "FAIL: built-page allowlist did not name the <meta>"; cat "$W/out"; fail=1; fi
+rebuild; expect_pass "restored after built-region meta"
+python3 -I - "$DIST/jxstdev/index.html" <<'PY'
+import sys
+p = sys.argv[1]
+d = open(p, "rb").read()
+j = d.index(b'</div><!--/signature-mobile-->')
+open(p, "wb").write(d[:j] + b'<img src=https://attacker.example/x' + d[j:])
+PY
+chk || true
+if grep -q "jxstdev mobile" "$W/out"; then echo "PASS: unclosed tag in a built signature region detected"; else echo "FAIL: unclosed tag in built region not named"; cat "$W/out"; fail=1; fi
+rebuild; expect_pass "restored after built-region unclosed tag"
 printf 'x' >"$DIST/_worker.js"
 expect_fail "extra _worker.js in the build"; rm -f "$DIST/_worker.js"; expect_pass "restored after extra _worker.js"
 mkdir "$DIST/functions"
@@ -127,6 +148,34 @@ for el in '<meta http-equiv="refresh" content="0;url=https://attacker.example/">
   printf '%s\n' "$el" >>"$S/mobile_signature.html"
   if run_src; then echo "FAIL: planted $el not detected"; fail=1; else echo "PASS: planted $el detected ($(grep -m1 FAIL "$W/out"))"; fi
 done
+# CSS bypasses: escapes, comments inside tokens, at-rules, URL-taking functions.
+for el in '<p style="background:\75 rl(https://attacker.example/x)">x</p>' '<style>p{background:u\72l(https://attacker.example/x)}</style>' \
+  '<style>a{b:\6a avascript:x}</style>' '<p style="background:url(/**/https://attacker.example/x)">x</p>' \
+  '<p style="background:url(java/**/script:x)">x</p>' '<p style="b:/**/c">x</p>' '<style>p{color:red/* c */}</style>' '<style>p{color:red}/* url(https://attacker.example/x) */</style>' \
+  '<style>\@import "https://attacker.example/x.css";</style>' '<style>@import url(x);</style>' '<style>@media print{p{background:url(https://attacker.example/x)}}</style>' \
+  '<style>@font-face{src:url(https://attacker.example/f)}</style>' \
+  '<p style="background:image-set(&quot;https://attacker.example/x&quot; 1x)">x</p>' '<p style="background:cross-fade(red, blue)">x</p>' \
+  '<p style="background:element(#a)">x</p>' '<p style="width:expression(alert(1))">x</p>' '<p style="behavior:url(x.htc)">x</p>' \
+  '<p style="-moz-binding:url(x)">x</p>' '<style>p{content:"https://attacker.example/x"}</style>' \
+  '<style>p{background:url("https://attacker.example/x")}</style>' "<style>p{background:URL( 'https://attacker.example/x' )}</style>" \
+  '<p style="background:url(data:image/png;base64,AAAA)">x</p>'; do
+  reset_src
+  printf '%s\n' "$el" >>"$S/mobile_signature.html"
+  if run_src; then echo "FAIL: planted CSS $el not detected"; fail=1; else echo "PASS: planted CSS $el detected ($(grep -m1 FAIL "$W/out"))"; fi
+done
+# CSS that is plain still passes (a prose comment between rules, @media)
+reset_src
+printf '<p style="color:#fff;background-color:#0F0F0F;font-family:Jost, Arial">x</p><style>/* Plain words */ .a{color:red} @media (max-width: 480px) { .a{color:blue} }</style>\n' >>"$S/mobile_signature.html"
+if run_src; then echo "PASS: plain CSS accepted"; else echo "FAIL: plain CSS rejected"; cat "$W/out"; fail=1; fi
+# HTML parser differential: input the parser leaves unparsed at end of file.
+for el in '<meta http-equiv=refresh content="0;url=https://attacker.example/"' '<img src=https://attacker.example/x' '<a href="https://github.com/x' '<p' '<!-- open' '<' ; do
+  reset_src
+  printf '%s' "$el" >>"$S/mobile_signature.html"
+  if run_src; then echo "FAIL: unclosed '$el' at end of file not detected"; fail=1; else echo "PASS: unclosed '$el' at end of file detected ($(grep -m1 FAIL "$W/out"))"; fi
+done
+reset_src
+printf '<p title="a<b">x</p>\n' >>"$S/mobile_signature.html"
+if run_src; then echo "FAIL: stray < in an attribute not detected"; fail=1; else echo "PASS: stray < in an attribute detected ($(grep -m1 FAIL "$W/out"))"; fi
 reset_src
 # harmless markup from the allowlist still passes
 printf '<p class="x" style="color:red" title="t"><span>a</span><br><b>b</b><em>c</em><ul><li>d</li></ul><h2>e</h2><a href="https://github.com/x" target="_blank" rel="noopener">f</a></p>\n' >>"$S/mobile_signature.html"
