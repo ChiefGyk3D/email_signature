@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Post-deploy smoke check for the static signature page.
-# Usage: smoke-site.sh <base-url>   (or set SITE_URL)
+# Usage: smoke-site.sh <base-url> <artifact-dir>   (or set SITE_URL, SMOKE_ARTIFACT_DIR)
+# <artifact-dir> is the verified build that was deployed. It must hold exactly the
+# files site-manifest.sh expects. Each page and copy.js served must be byte for
+# byte (sha256) the artifact's file, so stale or altered live content fails.
 # SMOKE_PEOPLE_FILE: people list (default scripts/people.txt) naming the person pages to expect.
 # SMOKE_HEADERS_FILE: the _headers file holding the expected CSP (default ./_headers).
 # https only, except 127.0.0.1 and localhost (for the local test). No redirects followed.
@@ -8,7 +11,7 @@ set -uo pipefail
 
 URL="${1:-${SITE_URL:-}}"
 if [ -z "$URL" ]; then
-  echo "usage: smoke-site.sh <base-url>   (or set SITE_URL)" >&2
+  echo "usage: smoke-site.sh <base-url> <artifact-dir>   (or set SITE_URL, SMOKE_ARTIFACT_DIR)" >&2
   exit 2
 fi
 URL="${URL%/}"
@@ -18,7 +21,20 @@ if [[ "$URL" == *[@\\[:space:]]* ]] || { ! [[ "$URL" =~ $HTTP_RE ]] && ! [[ "$UR
   echo "usage: smoke-site.sh https://host[:port][/path] (http only for 127.0.0.1 and localhost; no userinfo, backslash or whitespace)" >&2
   exit 2
 fi
-HDRS="${SMOKE_HEADERS_FILE:-./_headers}"
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ART="${2:-${SMOKE_ARTIFACT_DIR:-}}"
+if [ -z "$ART" ]; then
+  echo "usage: smoke-site.sh <base-url> <artifact-dir>   (the verified artifact is required)" >&2
+  exit 2
+fi
+PEOPLE="${SMOKE_PEOPLE_FILE:-$SELF/people.txt}"
+[ -f "$PEOPLE" ] || { echo "people file not found: $PEOPLE" >&2; exit 2; }
+if ! m="$(PEOPLE_FILE="$PEOPLE" bash "$SELF/site-manifest.sh" verify "$ART" 2>&1)"; then
+  printf '%s\n' "$m" >&2
+  echo "artifact directory $ART is not the expected file set" >&2
+  exit 2
+fi
+HDRS="${SMOKE_HEADERS_FILE:-$ART/_headers}"
 [ -f "$HDRS" ] || { echo "headers file not found: $HDRS" >&2; exit 2; }
 EXPECT_CSP="$(sed -n 's/^[[:space:]]*[Cc]ontent-[Ss]ecurity-[Pp]olicy:[[:space:]]*//p' "$HDRS" | head -n1 | tr -d '\r')"
 [ -n "$EXPECT_CSP" ] || { echo "no Content-Security-Policy line in $HDRS" >&2; exit 2; }
@@ -37,11 +53,15 @@ fetch() {
 # hdr <name> <header-name>: prints values, one per line
 hdr() { sed -n "s/^$2:[[:space:]]*//Ip" "$W/$1.hh"; }
 ctype() { hdr "$1" content-type | head -n1; }
+# same_bytes <name> <artifact-relative-path>: the served body is the artifact file
+same_bytes() {
+  local a b
+  a="$(sha256sum <"$W/$1.b" | cut -d' ' -f1)"
+  b="$(sha256sum <"$ART/$2" | cut -d' ' -f1)"
+  [ -n "$a" ] && [ "$a" = "$b" ]
+}
 
 # slugs from the people file
-SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PEOPLE="${SMOKE_PEOPLE_FILE:-$SELF/people.txt}"
-[ -f "$PEOPLE" ] || { echo "people file not found: $PEOPLE" >&2; exit 2; }
 SLUGS="$(grep -v '^[[:space:]]*#' "$PEOPLE" | grep -v '^[[:space:]]*$' | cut -d'|' -f1)"
 [ -n "$SLUGS" ] || { echo "no people in $PEOPLE" >&2; exit 2; }
 
@@ -49,6 +69,9 @@ fetch root /
 rc="$(ctype root)"
 if [ "$CODE" = 200 ] && [[ "$rc" == [Tt]ext/html* ]]; then pass "1 GET / is 200 text/html"
 else bad "1 GET / status=$CODE content-type=${rc:-none} (want 200 text/html)"; fi
+
+if same_bytes root index.html; then pass "1b / is byte for byte the verified index.html"
+else bad "1b / differs from the verified artifact (sha256)"; fi
 
 ncsp="$(hdr root content-security-policy | grep -c .)"
 gotcsp="$(hdr root content-security-policy | head -n1)"
@@ -104,6 +127,8 @@ for slug in $SLUGS; do
     msg="$(body_check "$W/p_$slug.b" 1)"
     if [ -z "$msg" ]; then pass "$n /$slug/ is 200 HTML, CSP, nosniff, one desktop and one mobile block, only /copy.js"
     else bad "$n /$slug/: $msg"; fi
+    if same_bytes "p_$slug" "$slug/index.html"; then pass "$n /$slug/ is byte for byte the verified page"
+    else bad "$n /$slug/ differs from the verified artifact (sha256)"; fi
   fi
   n=$((n + 1))
 done
@@ -112,6 +137,8 @@ fetch js /copy.js
 jc="$(ctype js)"
 if [ "$CODE" = 200 ] && [[ "$jc" =~ [Jj]ava[Ss]cript|ecmascript ]] && hdr js x-content-type-options | head -n1 | grep -qix 'nosniff'; then
   pass "$n GET /copy.js is 200, javascript type, nosniff"
+  if same_bytes js copy.js; then pass "$n /copy.js is byte for byte the verified copy.js"
+  else bad "$n /copy.js differs from the verified artifact (sha256)"; fi
 else bad "$n GET /copy.js status=$CODE content-type=${jc:-none} nosniff=$(hdr js x-content-type-options | head -n1)"; fi
 n=$((n + 1))
 

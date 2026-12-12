@@ -29,6 +29,9 @@ class H(BaseHTTPRequestHandler):
         if path in ("/", "/chiefgyk3d/", "/jxstdev/"):
             if mode == "missing_person" and path == "/jxstdev/": return self.out(404, "text/plain", b"nf", True)
             body = (dist / path.strip("/") / "index.html").read_bytes()
+            if mode == "byte_diff" and path == "/chiefgyk3d/": body = body + b" "
+            if mode == "old_page" and path == "/jxstdev/": body = body.replace(b"Copy", b"Kopy", 1)
+            if mode == "root_diff" and path == "/": body = body.replace(b"<title>", b"<title>x", 1)
             if mode == "extra_script": body = body.replace(b"</body>", b'<script src="/copy.js"></script></body>')
             if mode == "handler": body = body.replace(b"<main>", b'<main><a onclick="x()" href="/">x</a>')
             if mode == "dup_block" and path == "/jxstdev/":
@@ -39,7 +42,9 @@ class H(BaseHTTPRequestHandler):
                 body = body.replace(b"<main>", b'<main><div id="signature-desktop"></div>')
             return self.out(200, "text/html; charset=utf-8", body, mode != "no_nosniff", mode == "dup_csp")
         if path == "/copy.js":
-            return self.out(200, "text/javascript", (dist / "copy.js").read_bytes(), True)
+            js = (dist / "copy.js").read_bytes()
+            if mode == "js_diff": js = js[:-1] + b"X"
+            return self.out(200, "text/javascript", js, True)
         if mode == "soft200": return self.out(200, "text/html", b"<p>soft</p>", True)
         self.out(404, "text/plain", b"not found", True)
     def out(self, code, ct, body, nosniff, dup=False):
@@ -66,6 +71,7 @@ for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.1; done
 [ -s "$W/port" ] || { echo "server did not start"; exit 1; }
 BASE="http://127.0.0.1:$(cat "$W/port")"
 export SMOKE_HEADERS_FILE="$W/dist/_headers"
+export SMOKE_ARTIFACT_DIR="$W/dist"
 fail=0
 run() { bash "$ROOT/scripts/smoke-site.sh" "$BASE" >"$W/out" 2>&1; }
 setmode() { echo "$1" >"$W/mode"; }
@@ -90,7 +96,26 @@ expect_fail missing_block "missing signature block on a person page"
 expect_fail root_block "signature block on the landing page"
 expect_fail js404 "copy.js 404"
 expect_fail root500 "/ returning 500"
+expect_fail byte_diff "page one byte different from the verified artifact"
+expect_fail old_page "older page (stale content)"
+expect_fail root_diff "landing page differing from the artifact"
+expect_fail js_diff "copy.js differing from the artifact"
 expect_fail soft200 "unknown path returning 200"
+# the artifact directory is required, and must itself be the exact file set
+rc=0; env -u SMOKE_ARTIFACT_DIR bash "$ROOT/scripts/smoke-site.sh" "$BASE" >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] && echo "PASS: no artifact directory exits 2" || { echo "FAIL: no artifact dir exit=$rc"; fail=1; }
+rc=0; bash "$ROOT/scripts/smoke-site.sh" "$BASE" "$W/nope" >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] && echo "PASS: missing artifact directory exits 2" || { echo "FAIL: missing artifact dir exit=$rc"; fail=1; }
+cp -a "$W/dist" "$W/dist2"; printf x >"$W/dist2/_worker.js"
+rc=0; env -u SMOKE_ARTIFACT_DIR bash "$ROOT/scripts/smoke-site.sh" "$BASE" "$W/dist2" >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] && echo "PASS: artifact with an extra file exits 2" || { echo "FAIL: extra file in artifact exit=$rc"; fail=1; }
+rm -rf -- "$W/dist2"
+# second argument works like the variable
+if env -u SMOKE_ARTIFACT_DIR bash "$ROOT/scripts/smoke-site.sh" "$BASE" "$W/dist" >/dev/null 2>&1; then echo "PASS: artifact as second argument"; else echo "FAIL: second-argument artifact"; fail=1; fi
+# a stale artifact (different bytes than what is live) fails
+cp -a "$W/dist" "$W/dist3"; printf '\n' >>"$W/dist3/copy.js"
+if SMOKE_ARTIFACT_DIR="$W/dist3" bash "$ROOT/scripts/smoke-site.sh" "$BASE" >/dev/null 2>&1; then echo "FAIL: artifact/live mismatch not detected"; fail=1; else echo "PASS: artifact/live mismatch detected"; fi
+rm -rf -- "$W/dist3"
 # URL validation: each must exit 2 and send no request to the fake server
 : >"$W/requests"
 P="${BASE##*:}"
