@@ -62,15 +62,21 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    holds a `whole file` line, the sha256 of the exact bytes of `deploy.yml`, so an
    edit anywhere in the file (a comment, a workflow-level `env:` or `defaults:`,
    another job) fails until the digests are regenerated; the per-step lines make
-   the failure name the step. The test also fails on its own if the workflow has a
+   the failure name the step. Editing `deploy.yml` or `scripts/deploy-steps.sha256` needs a security
+   review of the diff. The test also fails on its own if the workflow has a
    top-level `env:` or `defaults:`, `defaults:` or an unreviewed `env:` on the
    deploy job, a job that calls a reusable workflow, jobs other than `gate`,
    `verify`, `deploy` and `smoke`, a `needs` on the deploy job other than
    `[gate, verify]`, or an env key such as `BASH_ENV`, `NODE_*`, `NPM_*`, `LD_*`,
    `PATH`, `SHELL`, `IFS` or `WRANGLER_*` anywhere; if the digest file repeats or
-   lacks a step id; and if `ci.yml` stops running this test in a job that `CI green`
-   needs. The text scan is a
-   second layer: it also rejects indirect expansion (`${!x}`), any redirection
+   lacks a step id; and if `ci.yml` stops running this test in a step and a job that
+   cannot be skipped or ignored (see `docs/ci.md`). The text scan is a
+   second layer: it allows only the command words the job uses today, and for each
+   word that can take a script, a sub-command or an option that executes or writes
+   (`sed`, `jq`, `find`, `xargs`, `sort`, `cut`, `tr`, `wc`, `sha256sum`, `gh`,
+   `mktemp`, `cd`, `read`, `set`, `npm`) it allows only the exact command text found
+   in `deploy.yml` today; any other form of an allowed word fails. List the reviewed
+   forms with `bash scripts/test-deploy-workflow.sh --print-commands`. It also rejects indirect expansion (`${!x}`), any redirection
    whose target is not a reviewed literal (`/dev/null`, `"$GITHUB_OUTPUT"`), and
    any `wr()` definition, Wrangler call or `env` use that is not the exact
    reviewed text. Before the first Cloudflare write (creating

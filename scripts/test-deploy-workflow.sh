@@ -47,7 +47,7 @@ class Scan:
     unterminated quote), which the guard treats as failures."""
 
     def __init__(s, text):
-        s.t, s.n, s.out, s.cmds, s.probs, s.redirs = text, len(text), [], [], [], []
+        s.t, s.n, s.out, s.cmds, s.probs, s.redirs, s.cmdtexts = text, len(text), [], [], [], [], []
         s.run(0, None)
 
     def pe(s, i):
@@ -96,7 +96,13 @@ class Scan:
 
     def run(s, i, closer):
         t, n, out = s.t, s.n, s.out
-        st = dict(expect=True, word="", in_word=False, redir=False, case=False, ws=0)
+        st = dict(expect=True, word="", in_word=False, redir=False, case=False, ws=0, cur=None, curw=None)
+
+        def close_cmd():
+            # the simple command that started at st["cur"] ends here: keep its word and its exact text
+            if st["cur"] is not None:
+                s.cmdtexts.append((st["curw"], "".join(out[st["cur"]:]).strip()))
+                st["cur"] = None
 
         def begin():
             if not st["in_word"]:
@@ -123,6 +129,8 @@ class Scan:
             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\(\)", w):
                 w = w[:-2]
             s.cmds.append(w)
+            if w not in RESERVED:
+                st["cur"], st["curw"] = st["ws"], w
             if w == "case":
                 st["case"] = True
             st["expect"] = w in RESERVED
@@ -169,22 +177,22 @@ class Scan:
             elif c in " \t":
                 finish(False); out.append(c); i += 1
             elif c == "\n":
-                finish(False); out.append(c); st["expect"] = True; i += 1
+                finish(False); close_cmd(); out.append(c); st["expect"] = True; i += 1
             elif c in ";&|" and not (c == "&" and REDIR.match(t, i)):
-                finish(False)
+                finish(False); close_cmd()
                 j = i
                 while j < n and t[j] in ";&|":
                     j += 1
                 out.append(t[i:j]); st["expect"] = True; i = j
             elif c == "(":
-                finish(False)
+                finish(False); close_cmd()
                 out.append(c)
                 keep = dict(st)
                 i = s.run(i + 1, ")")
                 st.update(keep)
                 st["expect"], st["in_word"], st["word"] = False, False, ""
             elif c == ")":
-                finish(True)
+                finish(True); close_cmd()
                 out.append(c)
                 if closer == ")":
                     return i + 1
@@ -205,7 +213,7 @@ class Scan:
                 st["word"] += c; st["in_word"] = True; out.append(c); i += 1
         if closer:
             s.probs.append("unbalanced parenthesis")
-        finish(False)
+        finish(False); close_cmd()
         return i
 
 text = open(sys.argv[1]).read().split("\n")
@@ -311,6 +319,21 @@ pinned = [("whole file", hashlib.sha256(open(sys.argv[1], "rb").read()).hexdiges
 for st_lines in steps:
     pinned.append((pin_label(st_lines), hashlib.sha256(pin_text(st_lines).encode()).hexdigest()))
 mode = sys.argv[2] if len(sys.argv) > 2 else "scan"
+if mode == "commands":
+    for st_lines in steps:
+        b = "\n".join(st_lines)
+        run_txt, in_run = "", False
+        for l in st_lines:
+            mm = re.match(r"\s+(?:- )?run:\s*(.*)$", l)
+            if mm:
+                run_txt, in_run = mm.group(1) + "\n", True
+            elif in_run:
+                if re.match(r"\s{8}[A-Za-z_-]+:", l):
+                    break
+                run_txt += l + "\n"
+        for w, tx in Scan(run_txt).cmdtexts:
+            print("%s\t%s" % (w, tx.replace("\n", "\\n")))
+    sys.exit(0)
 if mode == "print":
     for label, dg in pinned:
         print("%s  %s" % (dg, label))
@@ -372,11 +395,86 @@ ALLOWED_USES = {
 # statement start, or after ; & | ( $( or an if/then/while/do). A function the
 # step defines (fail, wr) is listed by name. Anything else, a download tool, an
 # interpreter, the dot builtin, fails here even when no other rule names it.
-ALLOWED_CMDS = {
-    "set", "echo", "printf", "exit", "read", "[", "[[", "if", "then", "else", "fi", "while", "do", "done", "case", "esac",
-    "elif", "{", "}", "fail", "wr", "cd", "env", "mktemp", "find", "sort", "sed", "tr", "cut", "wc", "xargs", "sha256sum",
-    "gh", "jq", "npm",
+# The reviewed form of every command word that can take a script, a sub-command or an
+# option that executes or writes: the whole simple command, as written in deploy.yml today
+# (runs of white space count as one space). Any other form of these words fails, so
+# sed -i/-f/e, find -exec/-delete, xargs with another command, jq -f/include/import,
+# sort -o and the like are refused even though the word itself is allowed.
+# echo, printf, [, [[, exit, fail and the shell keywords cannot run or write anything
+# but their own output, so they are checked by the other rules only.
+FORMS = {
+    'set': [
+        'set -euo pipefail',
+    ],
+    'npm': [
+        'npm ci --ignore-scripts --no-audit --no-fund',
+    ],
+    'read': [
+        'read -r f',
+        'read -r page_total page_count <<<"$shape"',
+        'read -r _ newest_id newest_conclusion <<<"$newest"',
+    ],
+    'sort': [
+        'sort -u',
+        'sort',
+        'sort -t "$tab" -k1,1 -k2,2n',
+    ],
+    'wc': [
+        'wc -l',
+    ],
+    'sed': [
+        "sed 's/^/f /'",
+        "sed -n 's#/[^/]*$##p'",
+        "sed 's/^/d /'",
+        "sed 's/^/ | /'",
+        "sed '/^$/d'",
+        "sed -n '$p'",
+    ],
+    'cd': [
+        'cd site',
+        'cd "$work"',
+    ],
+    'find': [
+        "find . -mindepth 1 -printf '%y %P\\n'",
+    ],
+    'tr': [
+        "tr -c '[:print:]\\n' '?'",
+    ],
+    'xargs': [
+        "xargs -d '\\n' sha256sum",
+    ],
+    'sha256sum': [
+        'sha256sum',
+    ],
+    'cut': [
+        "cut -d' ' -f1",
+    ],
+    'gh': [
+        'gh api "repos/$GITHUB_REPOSITORY/commits/$DEFAULT_BRANCH" --jq .sha',
+        'gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=$DEFAULT_BRANCH&per_page=100&page=$page"',
+    ],
+    'jq': [
+        'jq -r \'if (type == "object") and ((.workflow_runs | type) == "array") and ((.total_count | type) == "number") and (.total_count >= 0) and (.total_count == (.total_count | floor)) then "\\(.total_count | floor) \\(.workflow_runs | length)" else "bad" end\'',
+        'jq -r --arg s "$GITHUB_SHA" --arg b "$DEFAULT_BRANCH" \'.workflow_runs[] | select(.event == "push" and .head_branch == $b and .head_sha == $s) | [(.run_started_at // "9999-12-31T23:59:59Z"), ((.id // 0) | tostring), (.conclusion // "-")] | @tsv\'',
+        'jq -e --arg n "$CLOUDFLARE_PAGES_PROJECT" \'any(.[]; .["Project Name"] == $n)\' >/dev/null',
+    ],
+    'mktemp': [
+        'mktemp -d -p "$RUNNER_TEMP"',
+    ],
+    'env': [
+        'env -i PATH="$PATH" HOME="$home" CI=true WRANGLER_SEND_METRICS=false CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" "$PINNED_WRANGLER" "$@"',
+    ],
+    'wr': [
+        'wr',
+        'wr pages project list --json',
+        'wr pages project create "$CLOUDFLARE_PAGES_PROJECT" --production-branch "$PRODUCTION_BRANCH"',
+        'wr pages deploy "$SITE_DIR" --project-name "$CLOUDFLARE_PAGES_PROJECT" --branch "$BRANCH" --commit-hash "$COMMIT_SHA" --commit-message "Deploy ${COMMIT_SHA}"',
+    ],
 }
+def norm_form(x):
+    return re.sub(r"\s+", " ", x).strip()
+FREE_CMDS = {"echo", "printf", "exit", "[", "[[", "fail", "if", "then", "else", "elif", "fi", "while", "do", "done", "case", "esac", "{", "}"}
+ALLOWED_CMDS = FREE_CMDS | set(FORMS)
 # Where a redirection may write (reviewed literals, exact text).
 ALLOWED_REDIR_TARGETS = {"/dev/null", '"$GITHUB_OUTPUT"'}
 # The one reviewed wr() definition (exact text, one line).
@@ -436,6 +534,9 @@ for idx, b in enumerate(bodies):
     for w in sc.cmds:
         if w not in ALLOWED_CMDS:
             bad.append("%s: command %s is not in the allowlist" % (where, w))
+    for w, tx in sc.cmdtexts:
+        if w in FORMS and norm_form(tx) not in FORMS[w]:
+            bad.append("%s: %s is not a reviewed form: %s" % (where, w, tx[:100]))
     # Redirection: only reviewed literal targets. A target built from variables, or an
     # indirect expansion, could point at any file (the runner's env or path file included).
     for op, target in sc.redirs:
@@ -547,6 +648,192 @@ gd() { python3 -I "$W/guard.py" "$1" digest "$STEPS" >"$W/dout" 2>&1; }
 gall() { python3 -I "$W/guard.py" "$1" all "$STEPS" >"$W/out" 2>&1; }
 WF="${DEPLOY_WORKFLOW:-$ROOT/.github/workflows/deploy.yml}"
 # bash scripts/test-deploy-workflow.sh --print-digests prints the lines for scripts/deploy-steps.sha256
+# ci.yml must keep running this test, in a step and a job that cannot be skipped or ignored, and
+# the `CI green` job must fail when that job did not succeed. The step, the build job header and
+# the gate job are also pinned by digest in scripts/ci-gate.sha256 (a change needs a security
+# review of the diff, like the deploy job).
+cat >"$W/ciguard.py" <<'PY'
+import hashlib, re, sys
+
+STEP_NAME_RE = re.compile(r"^      - ")
+GUARD_LINES = ["bash scripts/test-deploy-workflow.sh", "bash scripts/test-sparse-checkout.sh"]
+GATE_LINES = [
+    "needs = json.load(sys.stdin)",
+    'print(" ".join(k for k, v in needs.items() if v["result"] != "success"))',
+    'if [ -n "$bad" ]; then',
+    "exit 1",
+]
+
+
+def pin_text(lines):
+    out = [l.rstrip() for l in lines]
+    while out and (not out[-1].strip() or re.match(r"\s*#", out[-1])):
+        out.pop()
+    return "\n".join(out) + "\n"
+
+
+def load(path):
+    text = open(path).read().split("\n")
+    top = [m.group(1) for m in (re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):", l) for l in text) if m]
+    jobs, cur = {}, None
+    in_jobs = False
+    for l in text:
+        if re.match(r"^[A-Za-z_]", l):
+            in_jobs = l.startswith("jobs:")
+            cur = None
+            continue
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", l) if in_jobs else None
+        if m:
+            cur = m.group(1)
+            jobs[cur] = []
+        elif cur is not None:
+            jobs[cur].append(l)
+    return top, jobs
+
+
+def split_steps(lines):
+    head, steps, cur = [], [], None
+    for l in lines:
+        if STEP_NAME_RE.match(l):
+            cur = [l]
+            steps.append(cur)
+        elif cur is not None:
+            cur.append(l)
+        else:
+            head.append(l)
+    return head, steps
+
+
+def guard_step(steps):
+    found = [st for st in steps if any("test-deploy-workflow.sh" in l for l in st)]
+    return found
+
+
+def run_lines(step):
+    out, on = [], False
+    for l in step:
+        m = re.match(r"\s+(?:- )?run:\s*(.*)$", l)
+        if m:
+            on = True
+            if m.group(1).strip() not in ("|", ""):
+                out.append(m.group(1).strip())
+            continue
+        if on:
+            if re.match(r"\s{8}[A-Za-z_-]+:", l):
+                break
+            if l.strip():
+                out.append(l.strip())
+    return out
+
+
+def pinned(path):
+    top, jobs = load(path)
+    bad = []
+    if "build" not in jobs or "ci-green" not in jobs:
+        return None, ["ci.yml has no build job or no ci-green job"]
+    head, steps = split_steps(jobs["build"])
+    found = guard_step(steps)
+    if len(found) != 1:
+        return None, ["ci.yml: want exactly one build step running scripts/test-deploy-workflow.sh, found %d" % len(found)]
+    st = found[0]
+    gh, _ = split_steps(jobs["ci-green"])
+    return [("build job header", pin_text(["  build:"] + head)), ("guard step", pin_text(st)), ("CI green job", pin_text(["  ci-green:"] + jobs["ci-green"]))], bad
+
+
+def check(path):
+    top, jobs = load(path)
+    bad = []
+    if set(top) - {"name", "on", "permissions", "concurrency", "jobs"}:
+        bad.append("ci.yml: top-level keys %s (env or defaults would reach every job)" % sorted(set(top) - {"name", "on", "permissions", "concurrency", "jobs"}))
+    if "build" not in jobs or "ci-green" not in jobs:
+        return ["ci.yml has no build job or no ci-green job"]
+    head, steps = split_steps(jobs["build"])
+    found = guard_step(steps)
+    if len(found) != 1:
+        return ["ci.yml: want exactly one build step running scripts/test-deploy-workflow.sh, found %d" % len(found)]
+    st = found[0]
+    keys = [m.group(1) for m in (re.match(r"^ {6}(?:- | {2})([A-Za-z_-]+):", l) for l in st) if m]
+    if sorted(keys) != ["name", "run"]:
+        bad.append("ci.yml: the guard step may hold only name and run (found %s): no if, continue-on-error, env or shell" % keys)
+    if run_lines(st) != GUARD_LINES:
+        bad.append("ci.yml: the guard step must run exactly %s (found %s)" % (GUARD_LINES, run_lines(st)))
+    hkeys = [m.group(1) for m in (re.match(r"^    ([A-Za-z_-]+):", l) for l in head) if m]
+    extra = [k for k in hkeys if k not in ("runs-on", "timeout-minutes", "permissions", "steps")]
+    if extra:
+        bad.append("ci.yml: the build job holds %s (no if, continue-on-error, strategy, env, defaults or container)" % extra)
+    if any("continue-on-error" in l for l in jobs["build"]):
+        bad.append("ci.yml: continue-on-error in the build job")
+    gh, gsteps = split_steps(jobs["ci-green"])
+    gkeys = [m.group(1) for m in (re.match(r"^    ([A-Za-z_-]+):", l) for l in gh) if m]
+    if gkeys.count("if") != 1 or not any(l.rstrip() == "    if: always()" for l in gh):
+        bad.append("ci.yml: the CI green job must have exactly 'if: always()'")
+    needs = [m.group(1) for m in (re.match(r"^    needs:\s*\[(.*)\]\s*$", l) for l in gh) if m]
+    if not needs or "build" not in [x.strip() for x in needs[0].split(",")]:
+        bad.append("ci.yml: the CI green job does not need 'build'")
+    gtext = [l.strip() for l in jobs["ci-green"]]
+    for want in GATE_LINES:
+        if want not in gtext:
+            bad.append("ci.yml: the CI green job no longer holds the line: %s" % want)
+    if any("continue-on-error" in l for l in jobs["ci-green"]) or sum(1 for l in jobs["ci-green"] if re.match(r"^\s+if:", l)) != 1:
+        bad.append("ci.yml: the CI green job may not ignore errors or skip a step")
+    return bad
+
+
+mode, path = sys.argv[1], sys.argv[2]
+if mode == "print":
+    items, bad = pinned(path)
+    if items is None:
+        print("\n".join(bad)); sys.exit(1)
+    for label, t in items:
+        print("%s  %s" % (hashlib.sha256(t.encode()).hexdigest(), label))
+    sys.exit(0)
+bad = check(path)
+if mode == "all":
+    items, b2 = pinned(path)
+    want = []
+    try:
+        for l in open(sys.argv[3]).read().split("\n"):
+            if not l.strip() or l.startswith("#"):
+                continue
+            m = re.fullmatch(r"([0-9a-f]{64})  (.+)", l)
+            if not m:
+                bad.append("ci-gate: unreadable line: %s" % l[:60])
+            else:
+                want.append((m.group(2), m.group(1)))
+    except OSError as e:
+        bad.append("ci-gate: cannot read the reviewed digest file: %s" % e)
+    if items is not None:
+        have = [(lb, hashlib.sha256(t.encode()).hexdigest()) for lb, t in items]
+        for what, lst in (("the reviewed digest file", want), ("ci.yml", have)):
+            names = [x[0] for x in lst]
+            for nm in sorted(set(n for n in names if names.count(n) > 1)):
+                bad.append("ci-gate: id '%s' appears more than once in %s" % (nm, what))
+        for i in range(max(len(have), len(want))):
+            h = have[i] if i < len(have) else None
+            w = want[i] if i < len(want) else None
+            if h is None:
+                bad.append("ci-gate: reviewed part '%s' is missing from ci.yml" % w[0])
+            elif w is None:
+                bad.append("ci-gate: part '%s' (%s) is not in the reviewed list" % (h[0], h[1]))
+            elif h[0] != w[0]:
+                bad.append("ci-gate: position %d holds '%s' but the reviewed list has '%s'" % (i, h[0], w[0]))
+            elif h[1] != w[1]:
+                bad.append("ci-gate: part '%s' changed: reviewed digest %s, found %s" % (h[0], w[1], h[1]))
+    else:
+        bad.extend(b2)
+if bad:
+    print("\n".join(bad)); sys.exit(1)
+print("ok: ci.yml runs the deploy guard in a step and job that cannot be skipped, CI green needs it, and the pinned parts match")
+PY
+CIWF="${CI_WORKFLOW:-$ROOT/.github/workflows/ci.yml}"
+if [ "${1:-}" = "--print-ci-digests" ]; then
+    python3 -I "$W/ciguard.py" print "$CIWF"
+    exit $?
+fi
+if [ "${1:-}" = "--print-commands" ]; then
+    python3 -I "$W/guard.py" "$WF" commands
+    exit $?
+fi
 if [ "${1:-}" = "--print-digests" ]; then
     python3 -I "$W/guard.py" "$WF" print
     exit $?
@@ -653,17 +940,18 @@ done
 # A correctly scrubbed Wrangler step, and a step of plain system tools, are accepted.
 PUBLISH='      - name: Publish with Wrangler'
 GATE="        if: steps.fresh.outputs.skip != 'true'"
-GOOD="      - name: x\n${GATE}\n${SETUP}$(fn "$ENVI")\n          wr pages deploy \"\$SITE_DIR\" --project-name p"
+DEPLOYCALL='wr pages deploy "$SITE_DIR" --project-name "$CLOUDFLARE_PAGES_PROJECT" --branch "$BRANCH" --commit-hash "$COMMIT_SHA" --commit-message "Deploy ${COMMIT_SHA}"'
+GOOD="      - name: x\n${GATE}\n${SETUP}$(fn "$ENVI")\n          ${DEPLOYCALL}"
 if plant "$PUBLISH" before "$GOOD" && g "$W/mut.yml"; then echo "PASS: a scrubbed Wrangler step is accepted"; else
     echo "FAIL: scrubbed Wrangler step rejected: $(cat "$W/out")"
     fail=1
 fi
-if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          echo "$(printf x | sha256sum)" | cut -d" " -f1' && g "$W/mut.yml"; then echo "PASS: a step of plain system tools is accepted"; else
+if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          echo "$(printf x | sha256sum)" | sort -u' && g "$W/mut.yml"; then echo "PASS: a step of plain system tools is accepted"; else
     echo "FAIL: plain system-tool step rejected: $(cat "$W/out")"
     fail=1
 fi
 # A comment, or a # inside quotes or in the middle of a word, is read as the shell reads it.
-if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          # . evil and bash evil, in a comment\n          echo "a # b" # trailing . evil\n          echo a#b "${#BASH}" | cut -d" " -f1' && g "$W/mut.yml"; then echo "PASS: comments and quoted # are read as the shell reads them"; else
+if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          # . evil and bash evil, in a comment\n          echo "a # b" # trailing . evil\n          echo a#b "${#BASH}" | sort -u' && g "$W/mut.yml"; then echo "PASS: comments and quoted # are read as the shell reads them"; else
     echo "FAIL: comment handling rejected a plain step: $(cat "$W/out")"
     fail=1
 fi
@@ -770,10 +1058,10 @@ negm() { # negm <marker> <before|after> <step text> <text the guard must name>
 WRITE="      - name: x\n${SETUP}$(fn "$ENVI")\n          wr pages project create p --production-branch main"
 negm "$FRESH" before "$WRITE" "precedes the freshness step"
 negm "$AFTER" after "$WRITE" "precedes the freshness step"
-negm "$FRESH" before "      - name: x\n${SETUP}$(fn "$ENVI")\n          wr pages deploy \"\$SITE_DIR\" --project-name p" "precedes the freshness step"
-negm "$PUBLISH" before "      - name: x\n${SETUP}$(fn "$ENVI")\n          wr pages deploy \"\$SITE_DIR\" --project-name p" "without the freshness gate"
+negm "$FRESH" before "      - name: x\n${SETUP}$(fn "$ENVI")\n          ${DEPLOYCALL}" "precedes the freshness step"
+negm "$PUBLISH" before "      - name: x\n${SETUP}$(fn "$ENVI")\n          ${DEPLOYCALL}" "without the freshness gate"
 # a gated write after the freshness step is accepted
-if plant "$PUBLISH" before "      - name: x\n${GATE}\n${SETUP}$(fn "$ENVI")\n          wr pages deploy \"\$SITE_DIR\" --project-name p" && g "$W/mut.yml"; then echo "PASS: a gated Cloudflare write after the freshness step is accepted"; else
+if plant "$PUBLISH" before "      - name: x\n${GATE}\n${SETUP}$(fn "$ENVI")\n          ${DEPLOYCALL}" && g "$W/mut.yml"; then echo "PASS: a gated Cloudflare write after the freshness step is accepted"; else
     echo "FAIL: a gated write after the freshness step was rejected: $(cat "$W/out")"
     fail=1
 fi
@@ -987,48 +1275,194 @@ if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo p
     echo "FAIL: plain parameter expansions rejected: $(cat "$W/out")"
     fail=1
 fi
-# ci.yml must still run this test in a job that the `CI green` gate needs
-CIWF="${CI_WORKFLOW:-$ROOT/.github/workflows/ci.yml}"
-ci_check() { # ci_check <file>
-    python3 -I - "$1" <<'PY'
-import re, sys
-text = open(sys.argv[1]).read().split("\n")
-jobs, cur = {}, None
-for l in text:
-    m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", l)
-    if m:
-        cur = m.group(1)
-        jobs[cur] = []
-    elif cur and (l.startswith("    ") or not l.strip()):
-        jobs[cur].append(l)
-    elif re.match(r"^\S", l):
-        cur = None
-holder = [j for j, body in jobs.items() if any(re.search(r"\bbash scripts/test-deploy-workflow\.sh\s*$", b) for b in body)]
-if len(holder) != 1:
-    print("ci.yml: want exactly one job running scripts/test-deploy-workflow.sh, found %s" % holder); sys.exit(1)
-gate = jobs.get("ci-green", [])
-needs = [re.search(r"needs:\s*\[(.*)\]", b) for b in gate]
-needs = [n.group(1) for n in needs if n]
-if not needs or holder[0] not in [x.strip() for x in needs[0].split(",")]:
-    print("ci.yml: the CI green job does not need '%s'" % holder[0]); sys.exit(1)
-if any(re.search(r"continue-on-error|\|\|\s*true", b) for b in jobs[holder[0]]):
-    print("ci.yml: the job running the deploy guard may not ignore its result"); sys.exit(1)
-print("ok: ci.yml runs the deploy guard in job '%s', which CI green needs" % holder[0])
-PY
-}
-if ci_check "$CIWF" >"$W/cout" 2>&1; then echo "PASS: $(cat "$W/cout")"; else
-    echo "FAIL: $(cat "$W/cout")"
+# Review hardening: every command word must be on the reviewed list AND, for a word that can
+# take a script, a sub-command or an option that executes or writes, be written exactly as in
+# the reviewed workflow. Each planted line is placed before and after the Doppler fetch and must
+# fail the text scan alone (named) and the digest check.
+FORMSTEP() { printf '%s' "      - name: x\n        run: |\n          set -euo pipefail\n          $1"; }
+for where in before after; do
+    marker="$BEFORE"
+    [ "$where" = after ] && marker="$AFTER"
+    # allowed words, written in a form that is not the reviewed one
+    for line in \
+        "echo x | sed 's/x/id/e'" \
+        "echo x | sed '1e id'" \
+        "echo x | sed -e 's/x/y/' -e '1e id'" \
+        "sed -f prog.sed" \
+        "sed -i s/a/b/ f" \
+        "sed -n 'w out'" \
+        "sed -s -n '\$p'" \
+        "find . -exec id {} +" \
+        "find . -mindepth 1 -delete" \
+        "find . -mindepth 1 -printf '%P'" \
+        "xargs sh -c id" \
+        "xargs -d x id" \
+        "jq -f prog.jq" \
+        "jq --from-file prog.jq" \
+        "jq -n 'include \"x\"; 1'" \
+        "jq -n 'import \"x\" as x; 1'" \
+        "jq -n 'input_filename'" \
+        "jq -r .a" \
+        "sort -o out" \
+        "sort -T dir" \
+        "sort -u -o out" \
+        "tr a b" \
+        "cut -d: -f1" \
+        "wc -c" \
+        "set -x" \
+        "set +e" \
+        "cd /" \
+        "cd deploy" \
+        "mktemp -p dir" \
+        "gh api -X POST repos/o/r/x" \
+        "gh api repos/o/r/other" \
+        "read -r \"\$x\"" \
+        "npm ci"; do
+        negm "$marker" "$where" "$(FORMSTEP "$line")" "is not a reviewed form"
+    done
+    # words that are not on the list at all
+    for line in \
+        "awk 'BEGIN { system(\"id\") }'" \
+        "perl -e 'system(1)'" \
+        "python3 -c 'import os'" \
+        "node -e 1" \
+        "ruby -e 1" \
+        "tar xf a.tar" \
+        "curl -o out https://x.example/" \
+        "wget https://x.example/" \
+        "tee out" \
+        "dd of=out" \
+        "install a b" \
+        "cp a b" \
+        "mv a b" \
+        "ln -s a b" \
+        "chmod +x a" \
+        "rm -rf dir" \
+        "timeout 5 id" \
+        "nice id" \
+        "nohup id" \
+        "stdbuf -o0 id" \
+        "script -c id /dev/null" \
+        "git config alias.x '!id'" \
+        "grep -r x ." \
+        "cat f" \
+        "sh -c id" \
+        "bash f" \
+        "eval id" \
+        "exec id" \
+        "trap id EXIT" \
+        "\$cmd arg" \
+        "s'e'd x" \
+        "\"sed\" x"; do
+        negm "$marker" "$where" "$(FORMSTEP "$line")" "is not in the allowlist"
+    done
+done
+# a reviewed form is accepted (every form is copied from the real workflow)
+if plant "$BEFORE" before "$(FORMSTEP "echo a | sed '/^\$/d' | sort -u | wc -l")" && g "$W/mut.yml"; then echo "PASS: reviewed forms of sed, sort and wc are accepted"; else
+    echo "FAIL: reviewed forms rejected: $(cat "$W/out")"
     fail=1
 fi
-sed 's#bash scripts/test-deploy-workflow.sh#echo skipped#' "$CIWF" >"$W/ci_a.yml"
-sed 's#needs: \[shell, security, build\]#needs: [shell, security]#' "$CIWF" >"$W/ci_b.yml"
-sed 's#bash scripts/test-deploy-workflow.sh#bash scripts/test-deploy-workflow.sh || true#' "$CIWF" >"$W/ci_c.yml"
-for v in a b c; do
-    if ci_check "$W/ci_$v.yml" >"$W/cout" 2>&1; then
-        echo "FAIL: ci.yml variant $v not detected"
+# --print-commands lists every command of the deploy job with its exact text (to review a change)
+if bash "$ROOT/scripts/test-deploy-workflow.sh" --print-commands | grep -qF "sed -n '\$p'"; then echo "PASS: --print-commands lists the reviewed command forms"; else
+    echo "FAIL: --print-commands did not list the sed form"
+    fail=1
+fi
+CISTEPS="${CI_GATE_FILE:-$ROOT/scripts/ci-gate.sha256}"
+cic() { python3 -I "$W/ciguard.py" all "$1" "${2:-$CISTEPS}" >"$W/cout" 2>&1; } # scan and digests
+cis() { python3 -I "$W/ciguard.py" scan "$1" >"$W/cout" 2>&1; }                 # scan only
+if cic "$CIWF"; then echo "PASS: $(cat "$W/cout")"; else
+    echo "FAIL: ci.yml: $(cat "$W/cout")"
+    fail=1
+fi
+ci_mut() { # ci_mut <label> <expected text> <old> <new>: change ci.yml; the scan names <expected> and the digests fail too
+    python3 -I - "$CIWF" "$W/ci_m.yml" "$3" "$4" <<'PY'
+import sys
+src, dst, old, new = sys.argv[1:5]
+old, new = old.replace("\\n", "\n"), new.replace("\\n", "\n")
+s = open(src).read()
+assert old in s, "mutation target not found: " + old[:40]
+open(dst, "w").write(s.replace(old, new, 1))
+PY
+    if cis "$W/ci_m.yml"; then
+        echo "FAIL: ci scan: $1 not detected"
         fail=1
-    else echo "PASS: ci.yml variant $v detected ($(cat "$W/cout"))"; fi
+    elif grep -qF -- "$2" "$W/cout"; then echo "PASS: ci scan: $1 detected ($2)"; else
+        echo "FAIL: ci scan: $1 failed, but not for '$2': $(cat "$W/cout")"
+        fail=1
+    fi
+    if python3 -I "$W/ciguard.py" all "$W/ci_m.yml" "$CISTEPS" >"$W/cout" 2>&1; then
+        echo "FAIL: ci digest: $1 not detected"
+        fail=1
+    else echo "PASS: ci digest: $1 detected"; fi
+}
+G1="      - name: Test the deploy workflow guards"
+ci_mut "a step-level if: false on the guard step" "may hold only name and run" "$G1\n        run: |" "$G1\n        if: false\n        run: |"
+ci_mut "a step-level continue-on-error on the guard step" "may hold only name and run" "$G1\n        run: |" "$G1\n        continue-on-error: true\n        run: |"
+ci_mut "an env on the guard step" "may hold only name and run" "$G1\n        run: |" "$G1\n        env:\n          X: y\n        run: |"
+ci_mut "a shell on the guard step" "may hold only name and run" "$G1\n        run: |" "$G1\n        shell: bash {0}\n        run: |"
+ci_mut "|| true on the guard call" "must run exactly" "          bash scripts/test-deploy-workflow.sh\n" "          bash scripts/test-deploy-workflow.sh || true\n"
+ci_mut "a set +e before the guard call" "must run exactly" "          bash scripts/test-deploy-workflow.sh\n" "          set +e\n          bash scripts/test-deploy-workflow.sh\n"
+ci_mut "the guard call commented out" "must run exactly" "          bash scripts/test-deploy-workflow.sh\n" "          # bash scripts/test-deploy-workflow.sh\n"
+ci_mut "a job-level if on the build job" "the build job holds" "  build:\n    runs-on: ubuntu-24.04\n" "  build:\n    if: false\n    runs-on: ubuntu-24.04\n"
+ci_mut "continue-on-error on the build job" "the build job holds" "  build:\n    runs-on: ubuntu-24.04\n" "  build:\n    continue-on-error: true\n    runs-on: ubuntu-24.04\n"
+ci_mut "a matrix with fail-fast false on the build job" "the build job holds" "  build:\n    runs-on: ubuntu-24.04\n" "  build:\n    strategy:\n      fail-fast: false\n      matrix:\n        x: [1]\n    runs-on: ubuntu-24.04\n"
+ci_mut "the CI green job not needing the build job" "does not need 'build'" "    needs: [shell, security, build]" "    needs: [shell, security]"
+ci_mut "the CI green job no longer skipping on its own" "must have exactly 'if: always()'" "    if: always()\n    needs: [shell, security, build]" "    needs: [shell, security, build]"
+ci_mut "the CI green job accepting a skipped job" "no longer holds the line" "if v[\"result\"] != \"success\"" "if v[\"result\"] == \"failure\""
+ci_mut "a workflow-level env" "top-level keys" "permissions:\n  contents: read\n\nconcurrency:" "permissions:\n  contents: read\n\nenv:\n  X: y\n\nconcurrency:"
+# changes the scan allows are still caught by the digests alone (the digest layer on its own)
+ci_dig() { # ci_dig <label> <old> <new>
+    python3 -I - "$CIWF" "$W/ci_d.yml" "$2" "$3" <<'PY'
+import sys
+src, dst, old, new = sys.argv[1:5]
+old, new = old.replace("\\n", "\n"), new.replace("\\n", "\n")
+s = open(src).read()
+assert old in s, "mutation target not found: " + old[:40]
+open(dst, "w").write(s.replace(old, new, 1))
+PY
+    if ! cis "$W/ci_d.yml"; then
+        echo "FAIL: ci digest case '$1' should pass the scan: $(cat "$W/cout")"
+        fail=1
+    elif python3 -I "$W/ciguard.py" all "$W/ci_d.yml" "$CISTEPS" >"$W/cout" 2>&1; then
+        echo "FAIL: ci digest: $1 not detected"
+        fail=1
+    else echo "PASS: ci digest alone: $1 detected"; fi
+}
+ci_dig "a changed timeout on the build job" "    timeout-minutes: 10" "    timeout-minutes: 11"
+ci_dig "a changed message in the CI green job" 'echo "not green: $bad"' 'echo "not green ($bad)"'
+# the pinned digest file itself: a duplicate or missing id fails
+python3 -I - "$CISTEPS" "$W/cig_dup" "$W/cig_missing" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+body = [i for i, l in enumerate(lines) if l and not l.startswith("#")]
+open(sys.argv[2], "w").write("\n".join(lines[:body[1] + 1] + [lines[body[1]]] + lines[body[1] + 1:]))
+open(sys.argv[3], "w").write("\n".join(l for i, l in enumerate(lines) if i != body[1]))
+PY
+for v in dup missing; do
+    if python3 -I "$W/ciguard.py" all "$CIWF" "$W/cig_$v" >"$W/cout" 2>&1; then
+        echo "FAIL: ci-gate digest file with a $v line not detected"
+        fail=1
+    else echo "PASS: ci-gate digest file with a $v line detected ($(head -n1 "$W/cout" | cut -c1-100))"; fi
 done
+# what the gate would do with a skipped job: run its own evaluation over a sample needs object
+cat >"$W/gateeval.py" <<'PY'
+import json, re, subprocess, sys
+text = open(sys.argv[1]).read()
+m = re.search(r"python3 -c '\n(.*?)\n\s*'\)\"", text, re.S)
+assert m, "gate program not found"
+prog = "\n".join(l.strip() for l in m.group(1).split("\n"))
+def run(res):
+    r = subprocess.run([sys.executable, "-I", "-c", prog], input=json.dumps({k: {"result": v} for k, v in res.items()}), capture_output=True, text=True)
+    return r.stdout.strip()
+assert run({"a": "success", "build": "success"}) == ""
+assert run({"a": "success", "build": "skipped"}) == "build"
+assert run({"a": "success", "build": "cancelled"}) == "build"
+assert run({"a": "success", "build": "failure"}) == "build"
+PY
+if python3 -I "$W/gateeval.py" "$CIWF" >"$W/cout" 2>&1; then echo "PASS: the CI green evaluation fails on a skipped, cancelled or failed job and passes only on success"; else
+    echo "FAIL: the CI green evaluation does not fail on a skipped job: $(cat "$W/cout")"
+    fail=1
+fi
 # the real step: freshness step comes before every write
 if python3 -I - "$WF" <<'PY'
 import sys
