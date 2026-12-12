@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# PRIMARY CONTROL: exact pinning. The deploy job header and every step are hashed
+# over their exact text and compared, in order, with the reviewed digests in
+# scripts/deploy-steps.sha256; adding, removing, reordering or changing a step fails
+# until that file is updated in the same reviewed change. The text scan below is a
+# second layer. `bash scripts/test-deploy-workflow.sh --print-digests` prints the
+# lines for the file.
 # Guard for .github/workflows/deploy.yml: the credentialed deploy job runs NO
 # repository file at any step, before or after the Doppler login. Every step is
 # checked, not only the ones after the fetch:
@@ -41,7 +47,7 @@ class Scan:
     unterminated quote), which the guard treats as failures."""
 
     def __init__(s, text):
-        s.t, s.n, s.out, s.cmds, s.probs = text, len(text), [], [], []
+        s.t, s.n, s.out, s.cmds, s.probs, s.redirs = text, len(text), [], [], [], []
         s.run(0, None)
 
     def dq(s, i):
@@ -64,6 +70,8 @@ class Scan:
                 s.out.append("$(")
                 i = s.run(i + 2, ")")
             elif t.startswith("${", i):
+                if t.startswith("${!", i):
+                    s.probs.append("indirect expansion")
                 j = t.find("}", i)
                 j = n - 1 if j < 0 else j
                 s.out.append(t[i:j + 1]); i = j + 1
@@ -74,13 +82,18 @@ class Scan:
 
     def run(s, i, closer):
         t, n, out = s.t, s.n, s.out
-        st = dict(expect=True, word="", in_word=False, redir=False, case=False)
+        st = dict(expect=True, word="", in_word=False, redir=False, case=False, ws=0)
+
+        def begin():
+            if not st["in_word"]:
+                st["ws"] = len(out)
 
         def finish(close_next):
             if not st["in_word"]:
                 return
             w, st["word"], st["in_word"] = st["word"], "", False
             if st["redir"]:
+                s.redirs.append((st["redir"], "".join(out[st["ws"]:])))
                 st["redir"] = False
                 return
             if re.fullmatch(r"\d+", w):
@@ -106,13 +119,16 @@ class Scan:
                 if t[i + 1:i + 2] == "\n":
                     finish(False); out.append(" "); i += 2
                 else:
+                    begin()
                     out.append(t[i:i + 2]); st["word"] += "Q"; st["in_word"] = True; i += 2
             elif c == "'":
                 j = t.find("'", i + 1)
                 if j < 0:
                     s.probs.append("unterminated single quote"); j = n - 1
+                begin()
                 out.append(t[i:j + 1]); st["word"] += "Q"; st["in_word"] = True; i = j + 1
             elif c == '"':
+                begin()
                 out.append(c); st["word"] += "Q"; st["in_word"] = True
                 i = s.dq(i + 1)
             elif c == "`":
@@ -124,13 +140,18 @@ class Scan:
                 j = t.find("))", i)
                 if j < 0:
                     s.probs.append("unterminated arithmetic"); j = n - 2
+                begin()
                 out.append(t[i:j + 2]); st["word"] += "Q"; st["in_word"] = True; i = j + 2
             elif t.startswith("$(", i):
+                begin()
                 out.append("$("); st["word"] += "Q"; st["in_word"] = True
                 keep = dict(st)
                 i = s.run(i + 2, ")")
                 st.update(keep)
             elif t.startswith("${", i):
+                begin()
+                if t.startswith("${!", i):
+                    s.probs.append("indirect expansion")
                 j = t.find("}", i)
                 j = n - 1 if j < 0 else j
                 out.append(t[i:j + 1]); st["word"] += "Q"; st["in_word"] = True; i = j + 1
@@ -164,12 +185,12 @@ class Scan:
                     if m.group(1) == "<<":
                         s.probs.append("here-document")
                     finish(False)
-                    st["redir"], st["in_word"], st["word"] = True, False, ""
+                    st["redir"], st["in_word"], st["word"] = m.group(1), False, ""
                     out.append(m.group(0)); i = m.end()
                     st["in_word"] = False
-                    st["redir"] = True
                     # the target word that follows is a file or descriptor, not a command
                     continue
+                begin()
                 st["word"] += c; st["in_word"] = True; out.append(c); i += 1
         if closer:
             s.probs.append("unbalanced parenthesis")
@@ -191,6 +212,67 @@ for l in job:
     elif cur is not None:
         cur.append(l)
 bodies = ["\n".join(s) for s in steps]
+
+# EXACT PINNING (the primary control). Every part of the deploy job, the job header
+# and each step, is hashed over its exact text (trailing whitespace stripped, and the
+# blank and comment lines that sit between two steps left out) and compared, in order,
+# with the reviewed digests in scripts/deploy-steps.sha256. Adding, removing,
+# reordering or changing a step fails until that file is updated in the same change,
+# which makes the update the reviewed act. The text scan below is a second layer.
+import hashlib
+def pin_text(lines):
+    out = [l.rstrip() for l in lines]
+    while out and (not out[-1].strip() or re.match(r"\s*#", out[-1])):
+        out.pop()
+    return "\n".join(out) + "\n"
+def pin_label(lines):
+    for l in lines:
+        m = re.match(r"\s+(?:- )?name:\s*(.*?)\s*$", l)
+        if m:
+            return m.group(1)
+        m = re.match(r"\s+(?:- )?uses:\s*(\S+)", l)
+        if m:
+            return "uses " + m.group(1).split("@")[0]
+    return "(unnamed step)"
+first_step = next((k for k, l in enumerate(job) if re.match(r"      - ", l)), len(job))
+pinned = [("job header", hashlib.sha256(pin_text(job[:first_step]).encode()).hexdigest())]
+for st_lines in steps:
+    pinned.append((pin_label(st_lines), hashlib.sha256(pin_text(st_lines).encode()).hexdigest()))
+mode = sys.argv[2] if len(sys.argv) > 2 else "scan"
+if mode == "print":
+    for label, dg in pinned:
+        print("%s  %s" % (dg, label))
+    sys.exit(0)
+digest_bad = []
+if mode in ("digest", "all"):
+    want = []
+    try:
+        for l in open(sys.argv[3]).read().split("\n"):
+            if not l.strip() or l.startswith("#"):
+                continue
+            m = re.fullmatch(r"([0-9a-f]{64})  (.+)", l)
+            if not m:
+                digest_bad.append("deploy-steps: unreadable line: %s" % l[:60])
+            else:
+                want.append((m.group(2), m.group(1)))
+    except OSError as e:
+        digest_bad.append("deploy-steps: cannot read the reviewed digest file: %s" % e)
+    for i in range(max(len(pinned), len(want))):
+        have = pinned[i] if i < len(pinned) else None
+        rev = want[i] if i < len(want) else None
+        if have is None:
+            digest_bad.append("deploy-steps: reviewed step %d '%s' (%s) is missing from the workflow (removed)" % (i, rev[0], rev[1]))
+        elif rev is None:
+            digest_bad.append("deploy-steps: step %d '%s' (%s) is not in the reviewed list (added)" % (i, have[0], have[1]))
+        elif have[0] != rev[0]:
+            digest_bad.append("deploy-steps: position %d holds '%s' (%s) but the reviewed list has '%s' (%s) (added, removed or reordered)" % (i, have[0], have[1], rev[0], rev[1]))
+        elif have[1] != rev[1]:
+            digest_bad.append("deploy-steps: step '%s' changed: reviewed digest %s, found %s" % (have[0], rev[1], have[1]))
+    if mode == "digest":
+        if digest_bad:
+            print("\n".join(digest_bad)); sys.exit(1)
+        print("ok: %d deploy job parts match the reviewed digests" % len(pinned)); sys.exit(0)
+
 fetch = [i for i, b in enumerate(bodies) if "/.github/actions/doppler-secrets@" in b]
 if len(fetch) != 1:
     print("want exactly one Doppler fetch step, found %d" % len(fetch)); sys.exit(2)
@@ -219,7 +301,11 @@ ALLOWED_CMDS = {
     "{", "}", "fail", "wr", "cd", "env", "mktemp", "find", "sort", "sed", "tr", "cut", "wc", "xargs", "sha256sum",
     "gh", "jq", "npm",
 }
-bad = []
+# Where a redirection may write (reviewed literals, exact text).
+ALLOWED_REDIR_TARGETS = {"/dev/null", '"$GITHUB_OUTPUT"'}
+# The one reviewed wr() definition (exact text, one line).
+WR_LINE = 'wr() { (cd "$work" && env -i PATH="$PATH" HOME="$home" CI=true WRANGLER_SEND_METRICS=false CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" "$PINNED_WRANGLER" "$@"); }'
+bad = list(digest_bad)
 wrangler_lines = 0
 writers = []
 
@@ -274,6 +360,35 @@ for idx, b in enumerate(bodies):
     for w in sc.cmds:
         if w not in ALLOWED_CMDS:
             bad.append("%s: command %s is not in the allowlist" % (where, w))
+    # Redirection: only reviewed literal targets. A target built from variables, or an
+    # indirect expansion, could point at any file (the runner's env or path file included).
+    for op, target in sc.redirs:
+        if op == "<<<":
+            continue
+        if op in (">", ">>", "&>") and target in ALLOWED_REDIR_TARGETS:
+            continue
+        if op == ">&" and target in ("1", "2"):
+            continue
+        bad.append("%s: redirection %s %s is not to a reviewed literal target" % (where, op, target))
+    # The whole wr() definition, and every line naming the pinned Wrangler, must equal
+    # the reviewed text; no other env use, so nothing can ride along inside the function.
+    wr_lines = 0
+    for line in code_text.split("\n"):
+        st_line = line.strip()
+        if "PINNED_WRANGLER" in line or re.match(r"wr\s*\(\s*\)", st_line):
+            if st_line != WR_LINE:
+                bad.append("%s: a wr() definition or Wrangler call is not the reviewed text: %s" % (where, st_line))
+            else:
+                wr_lines += 1
+    if sc.cmds.count("env") != wr_lines:
+        bad.append("%s: env is used outside the reviewed wr() definition" % where)
+    for line in code_text.split("\n"):
+        if re.search(r"\bprintf\s+-v\b", line):
+            bad.append("%s: printf -v writes a variable chosen at run time: %s" % (where, line.strip()))
+        if re.search(r"\bsed\b[^|;&]*\s(-[A-Za-z]*i\b|--in-place)", line):
+            bad.append("%s: sed edits a file in place: %s" % (where, line.strip()))
+        if re.search(r"\bsort\b[^|;&]*\s(-[A-Za-z]*o\b|--output)", line):
+            bad.append("%s: sort writes a file: %s" % (where, line.strip()))
     uses_wrangler = False
     for line in code_text.split("\n"):
         s = line.strip()
@@ -348,9 +463,19 @@ if bad:
 print("ok: all %d steps (%d before the Doppler fetch, %d after) run no repository file; %d Wrangler invocations are scrubbed" % (len(bodies), fetch[0], len(bodies) - fetch[0] - 1, wrangler_lines))
 PY
 
-g() { python3 -I "$W/guard.py" "$1" >"$W/out" 2>&1; }
+STEPS="${DEPLOY_STEPS_FILE:-$ROOT/scripts/deploy-steps.sha256}"
+# g: the text scan only (the planted-step cases below test this layer on its own).
+# gd: the digest check only. gall: both, as run on the real workflow.
+g() { python3 -I "$W/guard.py" "$1" scan >"$W/out" 2>&1; }
+gd() { python3 -I "$W/guard.py" "$1" digest "$STEPS" >"$W/dout" 2>&1; }
+gall() { python3 -I "$W/guard.py" "$1" all "$STEPS" >"$W/out" 2>&1; }
 WF="${DEPLOY_WORKFLOW:-$ROOT/.github/workflows/deploy.yml}"
-if g "$WF"; then echo "PASS: $(cat "$W/out")"; else
+# bash scripts/test-deploy-workflow.sh --print-digests prints the lines for scripts/deploy-steps.sha256
+if [ "${1:-}" = "--print-digests" ]; then
+    python3 -I "$W/guard.py" "$WF" print
+    exit $?
+fi
+if gall "$WF"; then echo "PASS: $(cat "$W/out")"; else
     echo "FAIL: deploy.yml: $(cat "$W/out")"
     fail=1
 fi
@@ -380,6 +505,11 @@ neg() { # neg <marker> <before|after> <step text>
         echo "FAIL: planted step not detected ($2): ${3//\\n/ | }"
         fail=1
     else echo "PASS: planted step detected ($2): ${3//\\n/ | } ($(head -n1 "$W/out"))"; fi
+    # any added step also changes the reviewed digests
+    if gd "$W/mut.yml"; then
+        echo "FAIL: the digest check did not notice the planted step ($2): ${3//\\n/ | }"
+        fail=1
+    fi
 }
 # every run-a-repository-file case, planted BEFORE the fetch (the old hole) and AFTER it
 for where in before after; do
@@ -556,6 +686,10 @@ negm() { # negm <marker> <before|after> <step text> <text the guard must name>
         echo "FAIL: planted step failed, but not for '$4': $(cat "$W/out")"
         fail=1
     fi
+    if gd "$W/mut.yml"; then
+        echo "FAIL: the digest check did not notice the planted step ($2): ${3//\\n/ | }"
+        fail=1
+    fi
 }
 WRITE="      - name: x\n${SETUP}$(fn "$ENVI")\n          wr pages project create p --production-branch main"
 negm "$FRESH" before "$WRITE" "precedes the freshness step"
@@ -598,6 +732,84 @@ mutate_wf "freshness step renamed away" "want exactly one freshness step" \
     "        id: fresh\n" "        id: other\n"
 mutate_wf "freshness step holding a Cloudflare value" "freshness step" \
     "          CI_RUN_ID: \${{ needs.gate.outputs.ci-run-id }}\n          DEFAULT_BRANCH" "          CLOUDFLARE_ACCOUNT_ID: \${{ env.CLOUDFLARE_ACCOUNT_ID }}\n          CI_RUN_ID: \${{ needs.gate.outputs.ci-run-id }}\n          DEFAULT_BRANCH"
+# Review hardening: a redirection target, and the wr() definition, must be the reviewed text.
+# Each shape is planted after the freshness step with its gate, so the order rules are met
+# and only the new rule can fail; each must fail the text scan (named) AND the digest check.
+EVILWR='          wr() { (cd "$work" && '"$ENVI"' "$PINNED_WRANGLER" "$@"; cd deploy; env -i "$cmd" tool); }'
+GATED="      - name: x\n${GATE}\n"
+negm "$PUBLISH" before "${GATED}        run: |\n          set -euo pipefail\n          x=GITHUB_\n          x+=ENV\n          printf 'a=b' >> \"\${!x}\"" "indirect expansion"
+negm "$PUBLISH" before "${GATED}        run: |\n          set -euo pipefail\n          x=GITHUB_\n          x+=ENV\n          printf 'a=b' >> \"\${!x}\"" "not to a reviewed literal target"
+negm "$PUBLISH" before "${GATED}        run: |\n          set -euo pipefail\n          t=\"\$HOME/f\"\n          echo a >> \"\$t\"" "not to a reviewed literal target"
+negm "$PUBLISH" before "${GATED}        run: |\n          set -euo pipefail\n          echo a > /dev/tty" "not to a reviewed literal target"
+negm "$PUBLISH" before "${GATED}        run: |\n          set -euo pipefail\n          cat < \"\$HOME/f\"" "not to a reviewed literal target"
+negm "$PUBLISH" before "${GATED}${SETUP}          cmd=sh\n${EVILWR}\n          wr pages deploy \"\$SITE_DIR\"" "not the reviewed text"
+negm "$PUBLISH" before "${GATED}${SETUP}          cmd=sh\n${EVILWR}\n          wr pages deploy \"\$SITE_DIR\"" "env is used outside the reviewed wr() definition"
+negm "$PUBLISH" before "${GATED}${SETUP}          wr() {\n            (cd \"\$work\" && ${ENVI} \"\$PINNED_WRANGLER\" \"\$@\")\n          }\n          wr pages deploy \"\$SITE_DIR\"" "not the reviewed text"
+negm "$PUBLISH" before "${GATED}        run: |\n          set -euo pipefail\n          cmd=sh\n          env -i \"\$cmd\" tool" "env is used outside the reviewed wr() definition"
+negm "$PUBLISH" before "${GATED}        run: |\n          set -euo pipefail\n          printf -v \"\$HOME\" x" "printf -v"
+negm "$PUBLISH" before "${GATED}        run: |\n          set -euo pipefail\n          sed -i s/a/b/ \"\$HOME/f\"" "sed edits a file in place"
+# the exact definition is accepted by the scan, and the digest check alone rejects the extra step
+if plant "$PUBLISH" before "$GOOD" && g "$W/mut.yml" && ! gd "$W/mut.yml"; then echo "PASS: a benign extra step passes the scan but the digest check rejects it ($(head -n1 "$W/dout" | cut -c1-110))"; else
+    echo "FAIL: benign extra step: scan or digest result unexpected"
+    fail=1
+fi
+# Digest check on the real workflow: each kind of change is named, with both digests.
+digest_mut() { # digest_mut <label> <expected text> <old> <new>: change the workflow, expect the digest check to fail
+    python3 -I - "$WF" "$W/mut.yml" "$3" "$4" <<'PY'
+import sys
+src, dst, old, new = sys.argv[1:5]
+old, new = old.replace("\\n", "\n"), new.replace("\\n", "\n")
+s = open(src).read()
+assert old in s, "mutation target not found"
+open(dst, "w").write(s.replace(old, new, 1))
+PY
+    if gd "$W/mut.yml"; then
+        echo "FAIL: digest check: $1 not detected"
+        fail=1
+    elif grep -qF -- "$2" "$W/dout"; then echo "PASS: digest check: $1 detected ($(grep -m1 -F -- "$2" "$W/dout" | cut -c1-150))"; else
+        echo "FAIL: digest check: $1 failed, but not as '$2': $(cat "$W/dout")"
+        fail=1
+    fi
+}
+digest_mut "a changed step" "step 'Install Wrangler (lockfile, no install scripts)' changed: reviewed digest" "npm ci --ignore-scripts --no-audit --no-fund\n" "npm ci --ignore-scripts --no-audit --no-fund \n          true\n"
+digest_mut "a changed step (one character in a comment-free line)" "changed: reviewed digest" "echo \"Doppler variables are set.\"" "echo \"Doppler variables are set\""
+digest_mut "a changed job header" "step 'job header' changed" "      id-token: write # Doppler OIDC; the only job that holds it" "      id-token: write # Doppler OIDC; the only job that holds it, edited"
+digest_mut "a changed env on the publish step" "step 'Publish with Wrangler' changed" "          COMMIT_SHA: \${{ github.sha }}" "          COMMIT_SHA: \${{ github.sha }}\n          EXTRA: x"
+digest_mut "a step removed" "(added, removed or reordered)" "      - name: Require the Doppler variables\n" "      - name: Require the Doppler variables (renamed)\n"
+python3 -I - "$WF" "$W/mut.yml" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+a = s.index("      - name: Require the Doppler variables")
+b = s.index("      # names is an export allow-list")
+s = s[:a] + s[b:]
+open(sys.argv[2], "w").write(s)
+PY
+if gd "$W/mut.yml"; then
+    echo "FAIL: digest check: a removed step not detected"
+    fail=1
+else echo "PASS: digest check: a removed step detected ($(head -n1 "$W/dout" | cut -c1-150))"; fi
+python3 -I - "$WF" "$W/mut.yml" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+a = s.index("      - name: Download the verified build\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        with:\n          name: site-verified\n          path: site\n\n      # Fixed inline shell")
+b = s.index("      # Fixed inline shell, no repository file. The file list")
+c = s.index("      # All three come from repository variables")
+blk1, blk2 = s[a:b], s[b:c]
+open(sys.argv[2], "w").write(s[:a] + blk2 + blk1 + s[c:])
+PY
+if gd "$W/mut.yml"; then
+    echo "FAIL: digest check: two steps swapped not detected"
+    fail=1
+else echo "PASS: digest check: two steps swapped detected ($(head -n1 "$W/dout" | cut -c1-150))"; fi
+if STEPS="$W/no-such-file" gd "$WF"; then
+    echo "FAIL: digest check: a missing digest file not detected"
+    fail=1
+else echo "PASS: digest check: a missing digest file detected"; fi
+# the real workflow matches its reviewed digests, and an untouched copy of the file passes too
+if gd "$WF"; then echo "PASS: digest check: $(cat "$W/dout")"; else
+    echo "FAIL: digest check on the real workflow: $(cat "$W/dout")"
+    fail=1
+fi
 # the real step: freshness step comes before every write
 if python3 -I - "$WF" <<'PY'
 import sys

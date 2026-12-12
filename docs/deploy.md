@@ -51,7 +51,18 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    quote-aware comment stripper (a `#` inside quotes is not a comment), allows only
    a short list of command words, and allows only the five exact pinned `uses:`
    references the job holds today; a new action or a new pin means editing that
-   list in the same reviewed change. Before the first Cloudflare write (creating
+   list in the same reviewed change. The primary control is exact pinning: the
+   job header and every step of the deploy job are hashed over their exact text
+   and compared, in order, with `scripts/deploy-steps.sha256`, and the test fails
+   when a step is added, removed, reordered or changed without that file being
+   updated in the same change (it prints the step name and both digests). Editing
+   the deploy job therefore requires a security review of the workflow diff; the
+   updated digest file is the record of that review. Regenerate it with
+   `bash scripts/test-deploy-workflow.sh --print-digests`. The text scan is a
+   second layer: it also rejects indirect expansion (`${!x}`), any redirection
+   whose target is not a reviewed literal (`/dev/null`, `"$GITHUB_OUTPUT"`), and
+   any `wr()` definition, Wrangler call or `env` use that is not the exact
+   reviewed text. Before the first Cloudflare write (creating
    the project, then publishing), a step with the job's own token
    (`contents: read`, `actions: read`; the only reason the job holds
    `actions: read`) and no repository file runs two checks. It reads the default
