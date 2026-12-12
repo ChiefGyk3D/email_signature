@@ -498,7 +498,7 @@ if [ ! -s "$W/recheck.sh" ]; then
 else
     mkdir -p "$W/rc"
     recheck() { # recheck <name> <file-list> <site-files...>: run the step with a site dir holding those files
-        local name="$1" list="$2" d="$W/rc/$1" f
+        local list="$2" d="$W/rc/$1" f
         shift 2
         rm -rf -- "$d"
         mkdir -p "$d/site"
