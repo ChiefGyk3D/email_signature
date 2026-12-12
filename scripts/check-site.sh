@@ -7,8 +7,8 @@ PEOPLE="${PEOPLE_FILE:-$ROOT/scripts/people.txt}"
 if [ "${SKIP_BUILD:-0}" != 1 ]; then bash "$ROOT/scripts/build-site.sh" >/dev/null; fi
 # Exactly the expected files, nothing else (one definition: site-manifest.sh).
 if ! m="$(PEOPLE_FILE="$PEOPLE" bash "$ROOT/scripts/site-manifest.sh" verify "$DIST" 2>&1)"; then
-  printf '%s\n' "$m"
-  exit 1
+    printf '%s\n' "$m"
+    exit 1
 fi
 exec python3 -I - "$ROOT" "$DIST" "$PEOPLE" <<'PY'
 import sys, re, pathlib
