@@ -51,13 +51,21 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    quote-aware comment stripper (a `#` inside quotes is not a comment), allows only
    a short list of command words, and allows only the five exact pinned `uses:`
    references the job holds today; a new action or a new pin means editing that
-   list in the same reviewed change. Right before publishing, a step with the
-   job's own token (`contents: read`, `actions: read`; the only reason the job
-   holds `actions: read`) reads the default branch head with `gh api`: if it is
-   not the commit this run started for, the run prints a notice, publishes
-   nothing and succeeds, because a newer push run deploys. It also re-reads the
-   chosen CI run and fails if that run is no longer `success` for this commit.
-   The job runs harden-runner in `block` mode with an explicit, unmeasured
+   list in the same reviewed change. Before the first Cloudflare write (creating
+   the project, then publishing), a step with the job's own token
+   (`contents: read`, `actions: read`; the only reason the job holds
+   `actions: read`) and no repository file runs two checks. It reads the default
+   branch head with `gh api`: if it is not the commit this run started for, the
+   run prints a notice, publishes nothing and succeeds, because a newer push run
+   deploys. It then reselects the newest push run of `ci.yml` for this commit on
+   the default branch (newest by start time, then id) and requires that it is the
+   run the gate chose and a success now. A commit pushed again with a newer
+   pending or failed run, or a re-run of the chosen run that is pending or
+   failed, also prints a notice and publishes nothing. More runs on the commit
+   than one page of 100 fails the job. The project step and the publish step run
+   only when this step said `skip=false`; `scripts/test-deploy-workflow.sh` fails
+   if any Cloudflare-writing step comes before it or lacks that condition, and
+   runs the step against a stub for each case. The job runs harden-runner in `block` mode with an explicit, unmeasured
    allow-list. If a host is missing, the first run blocks it and the log names it
    (nothing was sent): add `host:443` to `allowed-endpoints` and re-run.
 4. `smoke` runs only when `deploy` published. It runs

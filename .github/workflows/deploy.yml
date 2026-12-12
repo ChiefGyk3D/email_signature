@@ -312,12 +312,70 @@ jobs:
           fi
           echo "Cloudflare credentials present (values not shown)."
 
+      # Before the first Cloudflare write (creating the project, then publishing),
+      # with the job's own GITHUB_TOKEN (contents: read and actions: read) and no
+      # repository file. It skips with a notice, publishes nothing and succeeds
+      # when a newer run should decide: the default branch moved past the commit
+      # this run started for, or the newest push run of ci.yml on this commit is
+      # not the run the gate chose (the commit was pushed again) or is not a
+      # success now (a later re-run is pending or failed). Both later Cloudflare
+      # steps run only when this step says skip=false. Every field read from the
+      # API has a default, so a missing one reads as "-" and never as empty.
+      - name: Skip when the branch moved or CI changed
+        id: fresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ needs.gate.outputs.ci-run-id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/$DEFAULT_BRANCH" --jq .sha)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error title=Deploy::could not read the head of $DEFAULT_BRANCH"
+            exit 1
+          }
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice title=Deploy skipped::$DEFAULT_BRANCH is at ${head:0:12} and this run was started for ${GITHUB_SHA:0:12}; the newer push run deploys, nothing is published here."
+            echo "skip=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]] || {
+            echo "::error title=Deploy::no CI run id from the gate job"
+            exit 1
+          }
+          # The newest push run of ci.yml on this commit and branch (by start time,
+          # then id), whatever it is now: pending, failed or passed.
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=$DEFAULT_BRANCH&per_page=100")"
+          newest="$(printf '%s' "$runs" | jq -r --arg s "$GITHUB_SHA" --arg b "$DEFAULT_BRANCH" '
+            (.workflow_runs // []) as $r
+            | ((.total_count // 0) as $t | if $t > ($r | length) then "partial" else "all" end) as $seen
+            | ([$r[] | select(.event == "push" and .head_branch == $b and .head_sha == $s)]
+               | sort_by([(.run_started_at // ""), (.id // 0)]) | last // {}) as $n
+            | "\($n.id // "-") \($n.conclusion // "-") \($seen)"')"
+          read -r newest_id newest_conclusion seen <<<"$newest"
+          if [ "$seen" != all ]; then
+            echo "::error title=Deploy::more ci.yml runs on this commit than one page lists; not publishing."
+            exit 1
+          fi
+          if [ "$newest_id" != "$CI_RUN_ID" ]; then
+            echo "::notice title=Deploy skipped::the newest push run of ci.yml on this commit is ${newest_id}, not run ${CI_RUN_ID} the gate passed; nothing is published here."
+            echo "skip=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$newest_conclusion" != success ]; then
+            echo "::warning title=Deploy skipped::CI run $CI_RUN_ID is now '${newest_conclusion}' (it was success when the gate passed); nothing is published here."
+            echo "skip=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >>"$GITHUB_OUTPUT"
+
       # Account > Cloudflare Pages > Edit includes creating a project. Only the
       # pinned Wrangler runs here. Idempotent without guessing an error text:
       # list the projects (`pages project list --json` prints one object per
       # project with a "Project Name" key) and create the project only when it is
       # not listed. A failed list or an unparsable answer stops the job.
       - name: Ensure the Pages project exists
+        if: steps.fresh.outputs.skip != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
@@ -345,40 +403,6 @@ jobs:
               exit 1
               ;;
           esac
-
-      # Right before publishing, with the job's own GITHUB_TOKEN (contents: read
-      # and actions: read) and no repository file: if the default branch moved
-      # past the commit this run started for, a newer push run deploys, so this
-      # one skips with a notice and succeeds; if the CI run the gate chose is no
-      # longer a success (a later re-run failed), stop and fail.
-      - name: Skip when the branch moved, re-read the CI result
-        id: fresh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CI_RUN_ID: ${{ needs.gate.outputs.ci-run-id }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/$DEFAULT_BRANCH" --jq .sha)"
-          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || {
-            echo "::error title=Deploy::could not read the head of $DEFAULT_BRANCH"
-            exit 1
-          }
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            echo "::notice title=Deploy skipped::$DEFAULT_BRANCH is at ${head:0:12} and this run was started for ${GITHUB_SHA:0:12}; the newer push run deploys, nothing is published here."
-            echo "skip=true" >>"$GITHUB_OUTPUT"
-            exit 0
-          fi
-          [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]] || {
-            echo "::error title=Deploy::no CI run id from the gate job"
-            exit 1
-          }
-          ci="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID" --jq '"\(.conclusion) \(.head_sha)"')"
-          if [ "$ci" != "success $GITHUB_SHA" ]; then
-            echo "::error title=Deploy::CI run $CI_RUN_ID is now '${ci%% *}' for this commit (it was success when the gate passed); not publishing."
-            exit 1
-          fi
-          echo "skip=false" >>"$GITHUB_OUTPUT"
 
       - name: Publish with Wrangler
         id: publish

@@ -221,6 +221,7 @@ ALLOWED_CMDS = {
 }
 bad = []
 wrangler_lines = 0
+writers = []
 
 # job-level and step-level env keys, wherever they sit in the job
 for l in job:
@@ -313,8 +314,35 @@ for idx, b in enumerate(bodies):
         for var in ("work", "home"):
             if not re.search(r'^\s*%s="\$\(mktemp -d -p "\$RUNNER_TEMP"\)"\s*$' % var, code_text, re.M):
                 bad.append("%s: %s is not a fresh empty directory from mktemp -d -p \"$RUNNER_TEMP\"" % (where, var))
+    # a Wrangler call other than `pages project list` can change Cloudflare state
+    if re.search(r"(^|[\s;&|(`])wr\s+(?!pages project list\b)\S", code_text) or re.search(r'"\$PINNED_WRANGLER"\s+(?!"\$@")\S', code_text):
+        writers.append(idx)
 if wrangler_lines < 2:
     bad.append("collected %d Wrangler invocation lines (want at least 2: the project step and the publish step)" % wrangler_lines)
+# The freshness step (id: fresh) runs before the first Cloudflare write, holds only
+# the job token, and every Cloudflare-writing step runs only when it said skip=false.
+fresh_at = [i for i, b in enumerate(bodies) if re.search(r"^\s+id:\s*fresh\s*$", b, re.M)]
+if len(fresh_at) != 1:
+    bad.append("want exactly one freshness step (id: fresh), found %d" % len(fresh_at))
+else:
+    f = fresh_at[0]
+    if not writers:
+        bad.append("collected no Cloudflare-writing step (want the project step and the publish step)")
+    for w in writers:
+        if w < f:
+            bad.append("step %d writes to Cloudflare and precedes the freshness step (step %d)" % (w + 1, f + 1))
+        elif w == f:
+            bad.append("the freshness step (step %d) must not write to Cloudflare" % (f + 1))
+        elif not re.search(r"^\s+if:\s*steps\.fresh\.outputs\.skip != 'true'\s*$", bodies[w], re.M):
+            bad.append("step %d writes to Cloudflare without the freshness gate (if: steps.fresh.outputs.skip != 'true')" % (w + 1))
+    fb = bodies[f]
+    if re.search(r"CLOUDFLARE|DOPPLER|PINNED_WRANGLER|\bwr\b", fb):
+        bad.append("the freshness step (step %d) must hold no Cloudflare, Doppler or Wrangler value" % (f + 1))
+    env_keys = set(re.findall(r"^\s{10}([A-Z_][A-Z0-9_]*):", fb, re.M))
+    if env_keys != {"GH_TOKEN", "CI_RUN_ID", "DEFAULT_BRANCH"}:
+        bad.append("the freshness step (step %d) env is %s (want GH_TOKEN, CI_RUN_ID, DEFAULT_BRANCH only)" % (f + 1, sorted(env_keys)))
+    if "actions/workflows/ci.yml/runs?head_sha=" not in fb:
+        bad.append("the freshness step (step %d) does not reselect the ci.yml runs of this commit" % (f + 1))
 if bad:
     print("\n".join(sorted(set(bad)))); sys.exit(1)
 print("ok: all %d steps (%d before the Doppler fetch, %d after) run no repository file; %d Wrangler invocations are scrubbed" % (len(bodies), fetch[0], len(bodies) - fetch[0] - 1, wrangler_lines))
@@ -417,8 +445,10 @@ for s in \
 done
 
 # A correctly scrubbed Wrangler step, and a step of plain system tools, are accepted.
-GOOD="      - name: x\n${SETUP}$(fn "$ENVI")\n          wr pages deploy \"\$SITE_DIR\" --project-name p"
-if plant "$AFTER" after "$GOOD" && g "$W/mut.yml"; then echo "PASS: a scrubbed Wrangler step is accepted"; else
+PUBLISH='      - name: Publish with Wrangler'
+GATE="        if: steps.fresh.outputs.skip != 'true'"
+GOOD="      - name: x\n${GATE}\n${SETUP}$(fn "$ENVI")\n          wr pages deploy \"\$SITE_DIR\" --project-name p"
+if plant "$PUBLISH" before "$GOOD" && g "$W/mut.yml"; then echo "PASS: a scrubbed Wrangler step is accepted"; else
     echo "FAIL: scrubbed Wrangler step rejected: $(cat "$W/out")"
     fail=1
 fi
@@ -511,6 +541,206 @@ chiefgyk3d/index.html'
         echo "FAIL: inline re-check accepted a repeated 404.html"
         fail=1
     else echo "PASS: inline re-check refuses a repeated 404.html"; fi
+fi
+
+# Order: nothing may write to Cloudflare before the freshness step, and every
+# Cloudflare-writing step runs only when that step said skip=false.
+FRESH='      - name: Skip when the branch moved or CI changed'
+PUBLISH='      - name: Publish with Wrangler'
+GATE="        if: steps.fresh.outputs.skip != 'true'"
+negm() { # negm <marker> <before|after> <step text> <text the guard must name>
+    if plant "$1" "$2" "$3" && g "$W/mut.yml"; then
+        echo "FAIL: planted step not detected ($2): ${3//\\n/ | }"
+        fail=1
+    elif grep -qF -- "$4" "$W/out"; then echo "PASS: planted step detected for the right reason ($4)"; else
+        echo "FAIL: planted step failed, but not for '$4': $(cat "$W/out")"
+        fail=1
+    fi
+}
+WRITE="      - name: x\n${SETUP}$(fn "$ENVI")\n          wr pages project create p --production-branch main"
+negm "$FRESH" before "$WRITE" "precedes the freshness step"
+negm "$AFTER" after "$WRITE" "precedes the freshness step"
+negm "$FRESH" before "      - name: x\n${SETUP}$(fn "$ENVI")\n          wr pages deploy \"\$SITE_DIR\" --project-name p" "precedes the freshness step"
+negm "$PUBLISH" before "      - name: x\n${SETUP}$(fn "$ENVI")\n          wr pages deploy \"\$SITE_DIR\" --project-name p" "without the freshness gate"
+# a gated write after the freshness step is accepted
+if plant "$PUBLISH" before "      - name: x\n${GATE}\n${SETUP}$(fn "$ENVI")\n          wr pages deploy \"\$SITE_DIR\" --project-name p" && g "$W/mut.yml"; then echo "PASS: a gated Cloudflare write after the freshness step is accepted"; else
+    echo "FAIL: a gated write after the freshness step was rejected: $(cat "$W/out")"
+    fail=1
+fi
+# a step that only lists projects is not a write
+if plant "$FRESH" before "      - name: x\n${SETUP}$(fn "$ENVI")\n          wr pages project list --json" && g "$W/mut.yml"; then echo "PASS: a read-only project listing before the freshness step is accepted"; else
+    echo "FAIL: a read-only listing before the freshness step was rejected: $(cat "$W/out")"
+    fail=1
+fi
+# mutations of the real file
+mutate_wf() { # mutate_wf <label> <expected text> <old text> <new text>: replace the first old text in a copy (\n in the texts is a newline)
+    python3 -I - "$WF" "$W/mut.yml" "$3" "$4" <<'PY'
+import sys
+src, dst, old, new = sys.argv[1:5]
+old, new = old.replace("\\n", "\n"), new.replace("\\n", "\n")
+s = open(src).read()
+assert old in s, "mutation target not found"
+open(dst, "w").write(s.replace(old, new, 1))
+PY
+    if g "$W/mut.yml"; then
+        echo "FAIL: $1 not detected"
+        fail=1
+    elif grep -qF -- "$2" "$W/out"; then echo "PASS: $1 detected ($2)"; else
+        echo "FAIL: $1 failed, but not for '$2': $(cat "$W/out")"
+        fail=1
+    fi
+}
+mutate_wf "project step without the freshness gate" "without the freshness gate" \
+    "      - name: Ensure the Pages project exists\n${GATE}\n" "      - name: Ensure the Pages project exists\n"
+mutate_wf "publish step without the freshness gate" "without the freshness gate" \
+    "        id: publish\n${GATE}\n" "        id: publish\n"
+mutate_wf "freshness step renamed away" "want exactly one freshness step" \
+    "        id: fresh\n" "        id: other\n"
+mutate_wf "freshness step holding a Cloudflare value" "freshness step" \
+    "          CI_RUN_ID: \${{ needs.gate.outputs.ci-run-id }}\n          DEFAULT_BRANCH" "          CLOUDFLARE_ACCOUNT_ID: \${{ env.CLOUDFLARE_ACCOUNT_ID }}\n          CI_RUN_ID: \${{ needs.gate.outputs.ci-run-id }}\n          DEFAULT_BRANCH"
+# the real step: freshness step comes before every write
+if python3 -I - "$WF" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+f, e, p = (t.find(k) for k in ("id: fresh", "wr pages project create", "wr pages deploy"))
+sys.exit(0 if 0 < f < e and f < p else 1)
+PY
+then
+    echo "PASS: in deploy.yml the freshness step comes before the project step and the publish step"
+else
+    echo "FAIL: in deploy.yml the freshness step does not come before the project and publish steps"
+    fail=1
+fi
+
+# The freshness step, run for real against a fake gh (canned answers, every call
+# recorded) and the real jq. It must publish only when the head of the branch is
+# this commit AND the newest push run of ci.yml on it is the run the gate chose
+# and is a success.
+python3 -I - "$WF" "$W/fresh.sh" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().split("\n")
+i = next((k for k, l in enumerate(lines) if l.strip() == "- name: Skip when the branch moved or CI changed"), None)
+if i is None:
+    sys.exit("freshness step not found")
+j = next(k for k in range(i, len(lines)) if re.match(r"        run: \|\s*$", lines[k]))
+body = []
+for l in lines[j + 1:]:
+    if l.strip() and not l.startswith("          "):
+        break
+    body.append(l[10:])
+open(sys.argv[2], "w").write("\n".join(body) + "\n")
+PY
+if [ ! -s "$W/fresh.sh" ]; then
+    echo "FAIL: could not extract the freshness step"
+    fail=1
+else
+    mkdir -p "$W/fb"
+    cat >"$W/fb/gh" <<'GH'
+#!/usr/bin/env bash
+# fake gh: records the endpoint, answers from files named by the test
+printf '%s\n' "$*" >>"$FAKE_LOG"
+case "$*" in
+    *"/commits/"*) cat "$FAKE_HEAD" ;;
+    *"/actions/workflows/ci.yml/runs?"*) cat "$FAKE_RUNS" ;;
+    *)
+        echo "unexpected gh call: $*" >&2
+        exit 9
+        ;;
+esac
+GH
+    chmod +x "$W/fb/gh"
+    SHA=0123456789abcdef0123456789abcdef01234567
+    OTHER=fedcba9876543210fedcba9876543210fedcba98
+    # runs <total> <id|started|conclusion[|event[|branch[|sha]]]>... -> JSON on stdout; "-" in a field leaves it out
+    runs() {
+        python3 -I - "$SHA" "$@" <<'PY'
+import json, sys
+sha, total, specs = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+out = []
+for sp in specs:
+    f = sp.split("|") + [""] * 6
+    r = {"id": int(f[0]), "event": f[3] or "push", "head_branch": f[4] or "main", "head_sha": f[5] or sha}
+    if f[1] != "-": r["run_started_at"] = f[1]
+    if f[2] != "-": r["conclusion"] = f[2] if f[2] != "null" else None
+    out.append(r)
+print(json.dumps({"total_count": total, "workflow_runs": out}))
+PY
+    }
+    fresh() { # fresh <name> <head> <gated-run-id> <runs-json-file>: sets F_RC, F_SKIP
+        : >"$W/fb/log"
+        : >"$W/fb/gho"
+        printf '%s\n' "$2" >"$W/fb/head"
+        F_RC=0
+        (PATH="$W/fb:$PATH" FAKE_LOG="$W/fb/log" FAKE_HEAD="$W/fb/head" FAKE_RUNS="$4" GITHUB_OUTPUT="$W/fb/gho" GH_TOKEN=x \
+            GITHUB_REPOSITORY=o/r GITHUB_SHA="$SHA" CI_RUN_ID="$3" DEFAULT_BRANCH=main bash "$W/fresh.sh") >"$W/fb/out" 2>&1 || F_RC=$?
+        F_SKIP="$(sed -n 's/^skip=//p' "$W/fb/gho" | tr '\n' ' ')"
+    }
+    want() { # want <name> <rc> <skip-line> (skip-line "" = no skip output)
+        if [ "$F_RC" = "$2" ] && [ "$F_SKIP" = "$3" ]; then echo "PASS: freshness: $1 (exit $F_RC, skip=${F_SKIP:-none})"; else
+            echo "FAIL: freshness: $1: exit $F_RC (want $2), skip='${F_SKIP}' (want '$3'): $(tail -n2 "$W/fb/out")"
+            fail=1
+        fi
+    }
+    T1=2026-12-12T10:00:00Z
+    T2=2026-12-12T11:00:00Z
+    runs 1 "100|$T1|success" >"$W/fb/r"
+    fresh same "$SHA" 100 "$W/fb/r"
+    want "the one run is the gated run and a success" 0 "false "
+    if grep -q "head_sha=$SHA" "$W/fb/log" && grep -q "event=push" "$W/fb/log" && grep -q "branch=main" "$W/fb/log" && grep -q "per_page=100" "$W/fb/log" && grep -q "workflows/ci.yml/runs" "$W/fb/log"; then
+        echo "PASS: freshness: the run list is asked for ci.yml, this SHA, push, the branch, 100 per page"
+    else
+        echo "FAIL: freshness: wrong run list request: $(cat "$W/fb/log")"
+        fail=1
+    fi
+    fresh moved "$OTHER" 100 "$W/fb/r"
+    want "the branch moved" 0 "true "
+    runs 2 "100|$T1|success" "200|$T2|null" >"$W/fb/r"
+    fresh pending "$SHA" 100 "$W/fb/r"
+    want "a newer pending push run on the same commit" 0 "true "
+    runs 2 "100|$T1|success" "200|$T2|failure" >"$W/fb/r"
+    fresh failed "$SHA" 100 "$W/fb/r"
+    want "a newer failed push run on the same commit" 0 "true "
+    runs 2 "100|$T1|success" "200|$T2|success" >"$W/fb/r"
+    fresh newer "$SHA" 100 "$W/fb/r"
+    want "a newer successful push run on the same commit" 0 "true "
+    runs 2 "300|$T1|success" "200|$T2|success" >"$W/fb/r"
+    fresh bytime "$SHA" 300 "$W/fb/r"
+    want "newest is chosen by start time, not by id" 0 "true "
+    runs 2 "100|$T1|success" "200|$T1|success" >"$W/fb/r"
+    fresh tie "$SHA" 200 "$W/fb/r"
+    want "equal start times: the higher id is the newest and the gated one" 0 "false "
+    runs 1 "100|$T1|failure" >"$W/fb/r"
+    fresh sameid_failed "$SHA" 100 "$W/fb/r"
+    want "the gated run itself is now a failure" 0 "true "
+    runs 1 "100|$T1|null" >"$W/fb/r"
+    fresh sameid_pending "$SHA" 100 "$W/fb/r"
+    want "the gated run itself was re-run and is pending" 0 "true "
+    runs 3 "100|$T1|success" "200|$T2|failure|pull_request" "201|$T2|failure|push|feature" >"$W/fb/r"
+    fresh other_events "$SHA" 100 "$W/fb/r"
+    want "a newer pull_request run and a newer run on another branch do not count" 0 "false "
+    runs 2 "100|$T1|success" "200|$T2|failure|push|main|$OTHER" >"$W/fb/r"
+    fresh other_sha "$SHA" 100 "$W/fb/r"
+    want "a newer run on another commit does not count" 0 "false "
+    runs 0 >"$W/fb/r"
+    fresh none "$SHA" 100 "$W/fb/r"
+    want "no run listed" 0 "true "
+    runs 1 "100|-|success" >"$W/fb/r"
+    fresh nostart "$SHA" 100 "$W/fb/r"
+    want "a run without a start time still compares" 0 "false "
+    runs 1 "100|$T1|-" >"$W/fb/r"
+    fresh noconclusion "$SHA" 100 "$W/fb/r"
+    want "a run without a conclusion field is not a success" 0 "true "
+    printf '{}\n' >"$W/fb/r"
+    fresh empty "$SHA" 100 "$W/fb/r"
+    want "an answer with no runs at all" 0 "true "
+    runs 150 "100|$T1|success" >"$W/fb/r"
+    fresh partial "$SHA" 100 "$W/fb/r"
+    want "more runs than one page lists" 1 ""
+    runs 1 "100|$T1|success" >"$W/fb/r"
+    fresh badid "$SHA" "x1" "$W/fb/r"
+    want "no valid run id from the gate" 1 ""
+    fresh badhead "not-a-sha" 100 "$W/fb/r"
+    want "an unreadable branch head" 1 ""
 fi
 
 [ "$fail" = 0 ] && echo "ALL TESTS PASSED" || echo "TESTS FAILED"
