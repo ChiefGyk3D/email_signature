@@ -106,16 +106,61 @@ def style_problem(text):
             return p
     return None
 
+# Element handling shared by the source check and the built-page check.
+VOID = set("area base br col embed hr img input link meta param source track wbr".split())
+HEADINGS = set("h1 h2 h3 h4 h5 h6".split())
+P_CLOSERS = set("address article aside blockquote details div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr main menu nav ol p pre section table ul".split())
+
+def pop_matching(s, tag):
+    """End tag: it must close the innermost open element."""
+    if tag in VOID:
+        s.bad("end tag </%s> for a void element" % tag)
+    elif not s.stack:
+        s.bad("stray end tag </%s>" % tag)
+    elif s.stack[-1] == tag:
+        s.stack.pop()
+    else:
+        s.bad("end tag </%s> does not match the open <%s>" % (tag, s.stack[-1]))
+        if tag in s.stack:
+            while s.stack.pop() != tag:
+                pass
+
 class Allow(HTMLParser):
     def __init__(s, name):
         super().__init__(convert_charrefs=True)
-        s.name, s.in_style, s.parsed = name, False, 0
+        s.name, s.in_style, s.parsed, s.stack = name, False, 0, []
     def bad(s, msg):
         errs.append("%s: %s" % (s.name, msg))
+    def nearest(s, names):
+        for e in reversed(s.stack):
+            if e in names:
+                return e
+        return None
+    def structure(s, tag):
+        """Start tags a browser would nest differently from the written order
+        (it closes an open <p>, <li>, <td>... on its own): fail them, so the DOM
+        a browser builds is the tree this stack sees."""
+        if tag == "a" and "a" in s.stack:
+            s.bad("<a> nested inside an open <a>")
+        if tag in P_CLOSERS and "p" in s.stack:
+            s.bad("<%s> inside an open <p> (a browser closes the <p> first)" % tag)
+        if tag in HEADINGS and s.stack and s.stack[-1] in HEADINGS:
+            s.bad("<%s> directly inside an open <%s>" % (tag, s.stack[-1]))
+        if tag == "li" and s.nearest(("ul", "ol", "li")) == "li":
+            s.bad("<li> inside an open <li> (no list between)")
+        if tag in ("td", "th") and s.nearest(("tr", "td", "th", "table")) != "tr":
+            s.bad("<%s> not directly inside a <tr>" % tag)
+        if tag == "tr" and s.nearest(("table", "thead", "tbody", "tfoot", "tr", "td", "th")) not in ("table", "thead", "tbody", "tfoot"):
+            s.bad("<tr> not directly inside a table section")
+        if tag in ("thead", "tbody", "tfoot") and s.nearest(("table", "thead", "tbody", "tfoot", "tr", "td", "th")) != "table":
+            s.bad("<%s> not directly inside a <table>" % tag)
     def handle_starttag(s, tag, attrs):
         s.parsed += 1
         if tag not in OK_TAGS:
             s.bad("element <%s> is not allowed" % tag)
+        s.structure(tag)
+        if tag not in VOID:
+            s.stack.append(tag)
         s.in_style = tag == "style"
         for k, v in attrs:
             k = k.lower()
@@ -134,12 +179,15 @@ class Allow(HTMLParser):
                 if p:
                     s.bad(p)
     def handle_startendtag(s, tag, attrs):
+        # HTML5 ignores the slash on a non-void element: it stays open.
         s.handle_starttag(tag, attrs)
-        s.in_style = False
+        if tag in VOID:
+            s.in_style = False
     def handle_endtag(s, tag):
         s.parsed += 1
         if tag == "style":
             s.in_style = False
+        pop_matching(s, tag)
     def handle_data(s, data):
         if "<" in data:
             s.bad("text holds an unparsed '<' (unclosed tag at the end of the input?)")
@@ -166,6 +214,8 @@ def check_html(label, text):
     al = Allow(label)
     al.feed(text)
     al.close()
+    for open_tag in reversed(al.stack):
+        al.bad("unclosed <%s> at the end of the input" % open_tag)
     if al.rawdata:
         al.bad("unparsed input left at the end (an unclosed tag?)")
     if text.count("<!--") != text.count("-->"):
@@ -191,6 +241,76 @@ for slug, d, m in people:
             else:
                 errs.append("source %s has a <style> block and the CSP does not allow it" % name)
 
+class Page(HTMLParser):
+    """The whole built page as a stack: every element closed in order, and the
+    Copy buttons and the /copy.js script outside every source-signature region
+    (the regions the build delimits with <div id="signature-K"> ... </div><!--/signature-K-->)."""
+    def __init__(s, name):
+        super().__init__(convert_charrefs=True)
+        s.name, s.stack, s.region, s.depth, s.pending = name, [], None, 0, None
+        s.opened, s.closed, s.buttons, s.scripts = [], [], [], []
+    def bad(s, msg):
+        errs.append("%s: structure: %s" % (s.name, msg))
+    def gap(s):
+        if s.pending:
+            s.bad("the end marker of signature-%s does not directly follow its closing </div>" % s.pending)
+            s.pending = None
+    def handle_starttag(s, tag, attrs):
+        s.gap()
+        d = dict(attrs)
+        ident = d.get("id")
+        if s.region is None:
+            if tag == "div" and ident in ("signature-desktop", "signature-mobile"):
+                s.region, s.depth = ident[len("signature-"):], len(s.stack)
+                s.opened.append(s.region)
+        elif tag in ("button", "script") or "data-copy-target" in d:
+            s.bad("<%s> inside the %s signature region" % (tag, s.region))
+        if tag == "button" or "data-copy-target" in d:
+            s.buttons.append((tag, d.get("data-copy-target"), s.region, [e for e in s.stack if e in ("a", "button")]))
+        if tag == "script":
+            s.scripts.append((d.get("src"), s.region, list(s.stack)))
+        if tag not in VOID:
+            s.stack.append(tag)
+    def handle_startendtag(s, tag, attrs):
+        s.handle_starttag(tag, attrs)
+    def handle_endtag(s, tag):
+        s.gap()
+        pop_matching(s, tag)
+        if s.region and len(s.stack) == s.depth:
+            s.pending, s.region = s.region, None
+    def handle_data(s, data):
+        s.gap()
+    def handle_comment(s, data):
+        if s.pending:
+            if data == "/signature-" + s.pending:
+                s.closed.append(s.pending)
+                s.pending = None
+                return
+            s.gap()
+        if data.startswith("/signature-"):
+            s.bad("end marker <!--%s--> without the region it closes" % data)
+    def finish(s, want_regions):
+        s.close()
+        s.gap()
+        for open_tag in reversed(s.stack):
+            s.bad("unclosed <%s> at the end of the page" % open_tag)
+        if s.region:
+            s.bad("the signature-%s region is never closed" % s.region)
+        if sorted(s.opened) != sorted(want_regions) or sorted(s.closed) != sorted(want_regions):
+            s.bad("signature regions opened %s, end markers %s (want exactly %s)" % (sorted(s.opened), sorted(s.closed), sorted(want_regions)))
+        for tag, target, region, inside in s.buttons:
+            if tag != "button" or inside or region:
+                s.bad("Copy control <%s data-copy-target=%s> is inside %s" % (tag, target, ", ".join(inside + ([region] if region else [])) or "other markup"))
+        targets = sorted(b[1] for b in s.buttons)
+        if targets != sorted("signature-" + k for k in want_regions):
+            s.bad("Copy buttons target %s (want one per signature: %s)" % (targets, sorted("signature-" + k for k in want_regions)))
+        if [x[0] for x in s.scripts] != ["/copy.js"]:
+            s.bad("script tags %s (want exactly /copy.js)" % [x[0] for x in s.scripts])
+        else:
+            src, region, stack = s.scripts[0]
+            if region or stack != ["html", "body"]:
+                s.bad("/copy.js script is not a direct child of <body> outside the signature regions (inside %s)" % "/".join(stack + ([region] if region else [])))
+
 class Q(HTMLParser):
     def handle_starttag(s, tag, attrs):
         d = dict(attrs)
@@ -209,6 +329,9 @@ for slug, _, _ in people:
     pages[slug + "/index.html"] = (dist / slug / "index.html").read_bytes()
 for name, page in pages.items():
     q = Q(); q.feed(page.decode("utf-8"))
+    pg = Page(name)
+    pg.feed(page.decode("utf-8"))
+    pg.finish([] if name == "index.html" else ["desktop", "mobile"])
     if page.count(b'<script') != 1 or page.count(b'<script src="/copy.js" defer></script>') != 1:
         errs.append("%s: want exactly the one /copy.js script" % name)
 

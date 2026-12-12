@@ -132,6 +132,37 @@ if grep -q "jxstdev mobile" "$W/out"; then echo "PASS: unclosed tag in a built s
 fi
 rebuild
 expect_pass "restored after built-region unclosed tag"
+# Structure of the BUILT pages: nothing unclosed, both Copy buttons and the
+# /copy.js script outside every source-signature region.
+mutate() { # mutate <page> <old> <new> [<old> <new>]: replace the first occurrence of each old string
+    python3 -I - "$DIST/$1" "${@:2}" <<'PY'
+import sys
+p, pairs = sys.argv[1], sys.argv[2:]
+d = open(p, "rb").read()
+for old, new in zip(pairs[::2], pairs[1::2]):
+    assert old.encode() in d, old
+    d = d.replace(old.encode(), new.encode(), 1)
+open(p, "wb").write(d)
+PY
+}
+built_fail() { # built_fail <label> <page> <old> <new> [<old> <new>]
+    mutate "${@:2}"
+    chk || true
+    if grep -q "$2: structure:" "$W/out"; then echo "PASS: $1 detected by the page structure check ($(grep -m1 'structure:' "$W/out"))"; else
+        echo "FAIL: $1 not reported by the page structure check"
+        cat "$W/out"
+        fail=1
+    fi
+    rebuild
+    expect_pass "restored after $1"
+}
+A='<a href="https://github.com/ChiefGyk3D">'
+built_fail "unclosed <a> before the Copy button (landing)" index.html '<main>' "<main>$A"
+built_fail "unclosed <a> before the Copy button (person page)" chiefgyk3d/index.html '<h1>' "$A<h1>"
+built_fail "unclosed <style> in the head" jxstdev/index.html '</style>' ''
+built_fail "Copy button inside the desktop region" jxstdev/index.html '<div id="signature-desktop">' '<div id="signature-desktop"><button type="button" data-copy-target="signature-desktop">x</button>'
+built_fail "/copy.js script inside the mobile region" chiefgyk3d/index.html '<script src="/copy.js" defer></script>' '' '<div id="signature-mobile">' '<div id="signature-mobile"><script src="/copy.js" defer></script>'
+built_fail "region end marker not directly after its closing div" chiefgyk3d/index.html '</div><!--/signature-desktop-->' '</div> <!--/signature-desktop-->'
 printf 'x' >"$DIST/_worker.js"
 expect_fail "extra _worker.js in the build"
 rm -f "$DIST/_worker.js"
@@ -275,9 +306,22 @@ if run_src; then
     echo "FAIL: stray < in an attribute not detected"
     fail=1
 else echo "PASS: stray < in an attribute detected ($(grep -m1 FAIL "$W/out"))"; fi
+# Balanced markup: every start tag closed, every end tag matching the innermost
+# open element, no nesting a browser would rewrite.
+for el in '<a href="https://github.com/ChiefGyk3D">x' '<style>p{color:red}' '<p><b>x</p></b>' '</div>' '</p>' '</br>' \
+    '<a href="https://github.com/ChiefGyk3D"><a href="https://github.com/ChiefGyk3D">x</a></a>' \
+    '<p>x<p>y</p></p>' '<p>x<ul><li>y</li></ul></p>' '<ul><li>a<li>b</li></li></ul>' '<table><tr><td>a<td>b</td></td></tr></table>' \
+    '<b><i>x</b></i>' '<span>x' '<div><span>x</div></span>'; do
+    reset_src
+    printf '%s\n' "$el" >>"$S/mobile_signature.html"
+    if run_src; then
+        echo "FAIL: unbalanced markup $el not detected"
+        fail=1
+    else echo "PASS: unbalanced markup $el detected ($(grep -m1 FAIL "$W/out"))"; fi
+done
 reset_src
 # harmless markup from the allowlist still passes
-printf '<p class="x" style="color:red" title="t"><span>a</span><br><b>b</b><em>c</em><ul><li>d</li></ul><h2>e</h2><a href="https://github.com/x" target="_blank" rel="noopener">f</a></p>\n' >>"$S/mobile_signature.html"
+printf '<p class="x" style="color:red" title="t"><span>a</span><br><b>b</b><em>c</em></p><ul><li>d</li></ul><h2>e</h2><p><a href="https://github.com/chiefgyk3d" target="_blank" rel="noopener">f</a></p>\n' >>"$S/mobile_signature.html"
 if run_src; then echo "PASS: allowlisted markup accepted"; else
     echo "FAIL: allowlisted markup rejected"
     cat "$W/out"
