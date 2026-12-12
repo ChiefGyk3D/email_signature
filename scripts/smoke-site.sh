@@ -11,11 +11,12 @@ if [ -z "$URL" ]; then
   exit 2
 fi
 URL="${URL%/}"
-case "$URL" in
-  https://*) ;;
-  http://127.0.0.1|http://127.0.0.1:*|http://localhost|http://localhost:*) ;;
-  *) echo "refusing non-https URL (http allowed only for 127.0.0.1 and localhost)" >&2; exit 2 ;;
-esac
+HTTP_RE='^http://(127\.0\.0\.1|localhost)(:[0-9]{1,5})?(/[^@]*)?$'
+HTTPS_RE='^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^@\\ ]*)?$'
+if [[ "$URL" == *[@\\[:space:]]* ]] || { ! [[ "$URL" =~ $HTTP_RE ]] && ! [[ "$URL" =~ $HTTPS_RE ]]; }; then
+  echo "usage: smoke-site.sh https://host[:port][/path] (http only for 127.0.0.1 and localhost; no userinfo, backslash or whitespace)" >&2
+  exit 2
+fi
 HDRS="${SMOKE_HEADERS_FILE:-./_headers}"
 [ -f "$HDRS" ] || { echo "headers file not found: $HDRS" >&2; exit 2; }
 EXPECT_CSP="$(sed -n 's/^[[:space:]]*[Cc]ontent-[Ss]ecurity-[Pp]olicy:[[:space:]]*//p' "$HDRS" | head -n1 | tr -d '\r')"

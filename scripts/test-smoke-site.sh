@@ -21,6 +21,7 @@ csp = [l.split(":", 1)[1].strip() for l in (dist / "_headers").read_text().split
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
+        with open(work / "requests", "a") as f: f.write(self.path + "\n")
         mode = (work / "mode").read_text().strip()
         path = self.path
         if path == "/" and mode == "root500": return self.out(500, "text/plain", b"boom", False)
@@ -79,6 +80,16 @@ expect_fail handler "inline on* handler"
 expect_fail js404 "copy.js 404"
 expect_fail root500 "/ returning 500"
 expect_fail soft200 "unknown path returning 200"
+# URL validation: each must exit 2 and send no request to the fake server
+: >"$W/requests"
+P="${BASE##*:}"
+for u in "http://localhost:x@evil.example/" "http://127.0.0.1:80@evil.example/" "http://user@127.0.0.1:$P/" \
+         "http://localhost.evil.example/" "http://127.0.0.1.evil.example/" "https://good.example@evil.example/" \
+         "http://127.0.0.1:$P/a b" "http://127.0.0.1:$P"'\@evil.example/'; do
+  bash "$ROOT/scripts/smoke-site.sh" "$u" >/dev/null 2>&1; rc=$?
+  if [ "$rc" = 2 ]; then echo "PASS: rejected ($u) exit 2"; else echo "FAIL: ($u) exit=$rc, want 2"; fail=1; fi
+done
+if [ "$(wc -l <"$W/requests")" = 0 ]; then echo "PASS: rejected URLs sent no request"; else echo "FAIL: fake server saw requests"; fail=1; fi
 # wrong CSP value
 echo "  Content-Security-Policy: default-src 'self'" >"$W/other_headers"
 if SMOKE_HEADERS_FILE="$W/other_headers" bash "$ROOT/scripts/smoke-site.sh" "$BASE" >/dev/null 2>&1; then echo "FAIL: CSP mismatch not detected"; fail=1; else echo "PASS: CSP mismatch detected"; fi
