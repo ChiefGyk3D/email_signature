@@ -70,11 +70,14 @@ PY
 
 g() { python3 -I "$W/guard.py" "$1" >"$W/out" 2>&1; }
 WF="$ROOT/.github/workflows/deploy.yml"
-if g "$WF"; then echo "PASS: $(cat "$W/out")"; else echo "FAIL: deploy.yml: $(cat "$W/out")"; fail=1; fi
+if g "$WF"; then echo "PASS: $(cat "$W/out")"; else
+    echo "FAIL: deploy.yml: $(cat "$W/out")"
+    fail=1
+fi
 
 # Negative cases: plant a step right after the fetch step; the guard must fail.
 plant() {
-  python3 -I - "$WF" "$W/mut.yml" "$1" <<'PY'
+    python3 -I - "$WF" "$W/mut.yml" "$1" <<'PY'
 import sys
 src, dst, step = sys.argv[1:4]
 t = open(src).read()
@@ -84,21 +87,27 @@ open(dst, "w").write(t.replace(marker, marker + "\n" + step.replace("\\n", "\n")
 PY
 }
 for s in \
-  '      - name: x\n        run: scripts/ensure-pages-project.sh' \
-  '      - name: x\n        run: bash scripts/anything.sh' \
-  '      - name: x\n        run: |\n          set -e\n          ./run-me' \
-  '      - name: x\n        run: python3 helper.py' \
-  '      - name: x\n        run: node deploy/script.js' \
-  '      - name: x\n        run: npm run build' \
-  '      - name: x\n        run: source env.sh' \
-  '      - name: x\n        uses: ./.github/actions/local' \
-  '      - name: x\n        run: deploy/node_modules/.bin/wrangler pages deploy site && scripts/after.sh' \
-  '      - name: x\n        run: sh -c "id"' \
-  '      - name: x\n        run: $GITHUB_WORKSPACE/tool'; do
-  if plant "$s" && g "$W/mut.yml"; then echo "FAIL: planted step not detected: ${s//\\n/ | }"; fail=1; else echo "PASS: planted step detected: ${s//\\n/ | } ($(head -n1 "$W/out"))"; fi
+    '      - name: x\n        run: scripts/ensure-pages-project.sh' \
+    '      - name: x\n        run: bash scripts/anything.sh' \
+    '      - name: x\n        run: |\n          set -e\n          ./run-me' \
+    '      - name: x\n        run: python3 helper.py' \
+    '      - name: x\n        run: node deploy/script.js' \
+    '      - name: x\n        run: npm run build' \
+    '      - name: x\n        run: source env.sh' \
+    '      - name: x\n        uses: ./.github/actions/local' \
+    '      - name: x\n        run: deploy/node_modules/.bin/wrangler pages deploy site && scripts/after.sh' \
+    '      - name: x\n        run: sh -c "id"' \
+    '      - name: x\n        run: $GITHUB_WORKSPACE/tool'; do
+    if plant "$s" && g "$W/mut.yml"; then
+        echo "FAIL: planted step not detected: ${s//\\n/ | }"
+        fail=1
+    else echo "PASS: planted step detected: ${s//\\n/ | } ($(head -n1 "$W/out"))"; fi
 done
 # A fixed Wrangler step is accepted.
-if plant '      - name: x\n        run: deploy/node_modules/.bin/wrangler --version' && g "$W/mut.yml"; then echo "PASS: a fixed Wrangler step is accepted"; else echo "FAIL: Wrangler step rejected: $(cat "$W/out")"; fail=1; fi
+if plant '      - name: x\n        run: deploy/node_modules/.bin/wrangler --version' && g "$W/mut.yml"; then echo "PASS: a fixed Wrangler step is accepted"; else
+    echo "FAIL: Wrangler step rejected: $(cat "$W/out")"
+    fail=1
+fi
 
 [ "$fail" = 0 ] && echo "ALL TESTS PASSED" || echo "TESTS FAILED"
 exit "$fail"

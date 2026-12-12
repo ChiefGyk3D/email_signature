@@ -61,54 +61,83 @@ print("\n".join(entries))
 sys.stderr.write("copied %d files\n" % n)
 PY
 
-DIST="$W/site" bash "$ROOT/scripts/build-site.sh" >/dev/null || { echo "build failed"; exit 1; }
+DIST="$W/site" bash "$ROOT/scripts/build-site.sh" >/dev/null || {
+    echo "build failed"
+    exit 1
+}
 
 # run_job <job> <outdir> -> exit status of the job's script in the sparse dir
 run_job() {
-  case "$1" in
-    verify | deploy) (cd "$2" && SKIP_BUILD=1 DIST="$W/site" bash scripts/check-site.sh) ;;
-    smoke)
-      # Nothing listens on port 1: a script that has every file it reads gets as
-      # far as the request and fails there (exit 1). Exit 2 means a missing file.
-      (cd "$2" && cp -a "$W/site" site && SMOKE_ARTIFACT_DIR=site bash scripts/smoke-site.sh http://127.0.0.1:1) ;;
-    gate) (cd "$2" && bash scripts/wait-for-ci-green.sh) ;;
-  esac
+    case "$1" in
+        verify | deploy) (cd "$2" && SKIP_BUILD=1 DIST="$W/site" bash scripts/check-site.sh) ;;
+        smoke)
+            # Nothing listens on port 1: a script that has every file it reads gets as
+            # far as the request and fails there (exit 1). Exit 2 means a missing file.
+            (cd "$2" && cp -a "$W/site" site && SMOKE_ARTIFACT_DIR=site bash scripts/smoke-site.sh http://127.0.0.1:1)
+            ;;
+        gate) (cd "$2" && bash scripts/wait-for-ci-green.sh) ;;
+    esac
 }
 verdict() { # job out rc -> 0 when the script found every file it needs
-  case "$1" in
-    verify | deploy) [ "$3" = 0 ] ;;
-    smoke) [ "$3" = 1 ] && grep -q '^SMOKE FAILED$' "$2" ;; # got as far as the request, which nothing answers
-    gate) [ "$3" = 2 ] && grep -q '^usage:' "$2" ;; # reached the script's own usage check
-  esac
+    case "$1" in
+        verify | deploy) [ "$3" = 0 ] ;;
+        smoke) [ "$3" = 1 ] && grep -q '^SMOKE FAILED$' "$2" ;; # got as far as the request, which nothing answers
+        gate) [ "$3" = 2 ] && grep -q '^usage:' "$2" ;;         # reached the script's own usage check
+    esac
 }
 
 # The list entries each job's script reads (as written in the workflow).
 required() {
-  case "$1" in
-    gate) echo "scripts/wait-for-ci-green.sh" ;;
-    verify | deploy) echo "/scripts/check-site.sh /scripts/site-manifest.sh /scripts/people.txt /scripts/allowed-hosts.txt /*signature.html" ;;
-    smoke) echo "/scripts/smoke-site.sh /scripts/site-manifest.sh /scripts/people.txt" ;;
-  esac
+    case "$1" in
+        gate) echo "scripts/wait-for-ci-green.sh" ;;
+        verify | deploy) echo "/scripts/check-site.sh /scripts/site-manifest.sh /scripts/people.txt /scripts/allowed-hosts.txt /*signature.html" ;;
+        smoke) echo "/scripts/smoke-site.sh /scripts/site-manifest.sh /scripts/people.txt" ;;
+    esac
 }
 
 jobs_seen=0
 for job in gate verify deploy smoke; do
-  D="$W/sp-$job"; rm -rf -- "$D"; mkdir -p "$D"
-  python3 -I "$W/mat.py" "$ROOT" "$WF" "$job" "$D" >"$W/entries" 2>"$W/err" || { echo "FAIL: $job: $(cat "$W/entries" "$W/err")"; fail=1; continue; }
-  jobs_seen=$((jobs_seen + 1))
-  run_job "$job" "$D" >"$W/out" 2>&1; rc=$?
-  if verdict "$job" "$W/out" "$rc"; then echo "PASS: $job runs with only its sparse list ($(wc -l <"$W/entries") entries, $(cat "$W/err"))"
-  else echo "FAIL: $job script failed with only its sparse list (rc=$rc)"; head -5 "$W/out"; fail=1; fi
-  # Drop each entry a script reads, one at a time: the run must then fail.
-  set -f; for entry in $(required "$job"); do
-    rm -rf -- "$D"; mkdir -p "$D"
-    python3 -I "$W/mat.py" "$ROOT" "$WF" "$job" "$D" "$entry" >/dev/null 2>"$W/err" || { echo "FAIL: $job: cannot drop $entry ($(cat "$W/err"))"; fail=1; continue; }
-    run_job "$job" "$D" >"$W/out" 2>&1; rc=$?
-    if verdict "$job" "$W/out" "$rc"; then echo "FAIL: $job still works without '$entry' (the guard does not bite)"; fail=1
-    else echo "PASS: $job fails without '$entry'"; fi
-  done; set +f
+    D="$W/sp-$job"
+    rm -rf -- "$D"
+    mkdir -p "$D"
+    python3 -I "$W/mat.py" "$ROOT" "$WF" "$job" "$D" >"$W/entries" 2>"$W/err" || {
+        echo "FAIL: $job: $(cat "$W/entries" "$W/err")"
+        fail=1
+        continue
+    }
+    jobs_seen=$((jobs_seen + 1))
+    run_job "$job" "$D" >"$W/out" 2>&1
+    rc=$?
+    if verdict "$job" "$W/out" "$rc"; then
+        echo "PASS: $job runs with only its sparse list ($(wc -l <"$W/entries") entries, $(cat "$W/err"))"
+    else
+        echo "FAIL: $job script failed with only its sparse list (rc=$rc)"
+        head -5 "$W/out"
+        fail=1
+    fi
+    # Drop each entry a script reads, one at a time: the run must then fail.
+    set -f
+    for entry in $(required "$job"); do
+        rm -rf -- "$D"
+        mkdir -p "$D"
+        python3 -I "$W/mat.py" "$ROOT" "$WF" "$job" "$D" "$entry" >/dev/null 2>"$W/err" || {
+            echo "FAIL: $job: cannot drop $entry ($(cat "$W/err"))"
+            fail=1
+            continue
+        }
+        run_job "$job" "$D" >"$W/out" 2>&1
+        rc=$?
+        if verdict "$job" "$W/out" "$rc"; then
+            echo "FAIL: $job still works without '$entry' (the guard does not bite)"
+            fail=1
+        else echo "PASS: $job fails without '$entry'"; fi
+    done
+    set +f
 done
-[ "$jobs_seen" = 4 ] || { echo "FAIL: expected 4 jobs with sparse lists, saw $jobs_seen"; fail=1; }
+[ "$jobs_seen" = 4 ] || {
+    echo "FAIL: expected 4 jobs with sparse lists, saw $jobs_seen"
+    fail=1
+}
 
 [ "$fail" = 0 ] && echo "ALL TESTS PASSED" || echo "TESTS FAILED"
 exit "$fail"

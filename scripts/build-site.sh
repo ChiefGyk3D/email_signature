@@ -7,7 +7,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="${DIST:-$ROOT/dist}"
 PEOPLE="${PEOPLE_FILE:-$ROOT/scripts/people.txt}"
-[ -f "$PEOPLE" ] || { echo "missing $PEOPLE" >&2; exit 1; }
+[ -f "$PEOPLE" ] || {
+    echo "missing $PEOPLE" >&2
+    exit 1
+}
 rm -f -- "$DIST/index.html" "$DIST/copy.js" "$DIST/_headers"
 mkdir -p "$DIST"
 
@@ -100,7 +103,7 @@ for p in people:
     (d / "index.html").write_bytes(page(p["name"] + " email signatures", body))
 PY
 
-cat > "$DIST/copy.js" <<'JS'
+cat >"$DIST/copy.js" <<'JS'
 (function () {
   'use strict';
   var FAIL = 'Select the signature and copy it by hand';
@@ -144,7 +147,7 @@ cat > "$DIST/copy.js" <<'JS'
 }());
 JS
 
-cat > "$DIST/_headers" <<'H'
+cat >"$DIST/_headers" <<'H'
 /*
   Content-Security-Policy: default-src 'none'; img-src https://raw.githubusercontent.com; style-src 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
