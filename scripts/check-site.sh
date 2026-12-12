@@ -126,7 +126,13 @@ def link_problem(v):
     return prefix_problem("link", v, links, "allowed-links.txt")
 
 def image_problem(what, v):
-    return prefix_problem(what, v, images, "allowed-images.txt")
+    """An image URL must EQUAL a listed entry: no query, fragment or extra path."""
+    p = normalization_problem(what, v)
+    if p:
+        return p
+    if v in images:
+        return None
+    return "%s %s is not exactly an entry in scripts/allowed-images.txt" % (what, v[:60])
 
 links = load_prefixes("allowed-links.txt")
 images = load_prefixes("allowed-images.txt")

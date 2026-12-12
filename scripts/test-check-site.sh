@@ -366,6 +366,8 @@ for el in '<img src="https://raw.githubusercontent.com/attacker/repo/main/x.png"
     '<img src="https://github.com/attacker/x.png" alt="x" width="1" height="1">' \
     '<img src="https://img.icons8.com/color/24/other.png" alt="x" width="1" height="1">' \
     '<img src="https://img.icons8.com/" alt="x" width="1" height="1">' \
+    "<img src=\"$RAW?v=2\" alt=\"x\" width=\"1\" height=\"1\">" "<img src=\"$RAW#x\" alt=\"x\" width=\"1\" height=\"1\">" \
+    "<img src=\"$RAW/x\" alt=\"x\" width=\"1\" height=\"1\">" "<p style=\"background:url($RAW?v=2)\">x</p>" \
     "<img src=\"${RAW}X\" alt=\"x\" width=\"1\" height=\"1\">" "<img src=\"${RAW}.evil\" alt=\"x\" width=\"1\" height=\"1\">" \
     "<img src=\"${ICO%.png}\" alt=\"x\" width=\"1\" height=\"1\">" \
     '<img src="https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/../../../../attacker/x.png" alt="x" width="1" height="1">' \
@@ -381,7 +383,7 @@ for el in '<img src="https://raw.githubusercontent.com/attacker/repo/main/x.png"
     else echo "PASS: planted image $el detected ($(grep -m1 FAIL "$W/out"))"; fi
 done
 for el in "<img src=\"$RAW\" alt=\"x\" width=\"1\" height=\"1\">" "<img src=\"$ICO\" alt=\"x\" width=\"1\" height=\"1\">" \
-    "<img src=\"$RAW?v=2\" alt=\"x\" width=\"1\" height=\"1\">" "<p style=\"background:url($RAW)\">x</p>" \
+    "<p style=\"background:url($RAW)\">x</p>" \
     "<style>p{background:url('$ICO')}</style>"; do
     reset_src
     printf '%s\n' "$el" >>"$S/mobile_signature.html"
