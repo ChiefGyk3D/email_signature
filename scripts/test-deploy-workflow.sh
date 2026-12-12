@@ -207,5 +207,73 @@ if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo p
     fail=1
 fi
 
+# The deploy job's inline re-check, run for real: the step "Check the download
+# against the verify job" is cut out of the workflow and run in a scratch directory
+# against a site directory and a file list. 404.html must be in the list and on disk.
+python3 -I - "$WF" "$W/recheck.sh" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().split("\n")
+i = next((k for k, l in enumerate(lines) if l.strip() == "- name: Check the download against the verify job"), None)
+if i is None:
+    sys.exit("recheck step not found")
+j = next(k for k in range(i, len(lines)) if re.match(r"        run: \|\s*$", lines[k]))
+body = []
+for l in lines[j + 1:]:
+    if l.strip() and not l.startswith("          "):
+        break
+    body.append(l[10:])
+open(sys.argv[2], "w").write("\n".join(body) + "\n")
+PY
+if [ ! -s "$W/recheck.sh" ]; then
+    echo "FAIL: could not extract the inline re-check step"
+    fail=1
+else
+    mkdir -p "$W/rc"
+    recheck() { # recheck <name> <file-list> <site-files...>: run the step with a site dir holding those files
+        local name="$1" list="$2" d="$W/rc/$1" f
+        shift 2
+        rm -rf -- "$d"
+        mkdir -p "$d/site"
+        for f in "$@"; do
+            mkdir -p "$d/site/$(dirname "$f")"
+            printf 'content of %s\n' "$f" >"$d/site/$f"
+        done
+        # the digest over the list the step is given, hashed over what is on disk
+        local dg
+        dg="$(cd "$d/site" && printf '%s\n' "$list" | LC_ALL=C sort | xargs -d '\n' sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)"
+        (cd "$d" && WANT_FILES="$list" WANT_DIGEST="$dg" bash "$W/recheck.sh") >"$W/out" 2>&1
+    }
+    ALL='index.html
+404.html
+copy.js
+_headers
+chiefgyk3d/index.html'
+    NO404='index.html
+copy.js
+_headers
+chiefgyk3d/index.html'
+    if recheck full "$ALL" index.html 404.html copy.js _headers chiefgyk3d/index.html; then echo "PASS: inline re-check accepts the full file set with 404.html"; else
+        echo "FAIL: inline re-check rejected the full set: $(tail -n2 "$W/out")"
+        fail=1
+    fi
+    if recheck nolist "$NO404" index.html copy.js _headers chiefgyk3d/index.html; then
+        echo "FAIL: inline re-check accepted a file list without 404.html"
+        fail=1
+    else echo "PASS: inline re-check refuses a file list without 404.html ($(grep -m1 'must hold' "$W/out"))"; fi
+    if recheck nofile "$ALL" index.html copy.js _headers chiefgyk3d/index.html; then
+        echo "FAIL: inline re-check accepted a download without 404.html"
+        fail=1
+    else echo "PASS: inline re-check refuses a download without 404.html"; fi
+    if recheck extra "$ALL" index.html 404.html copy.js _headers chiefgyk3d/index.html extra.txt; then
+        echo "FAIL: inline re-check accepted an extra file"
+        fail=1
+    else echo "PASS: inline re-check refuses an extra file"; fi
+    if recheck dup "$ALL
+404.html" index.html 404.html copy.js _headers chiefgyk3d/index.html; then
+        echo "FAIL: inline re-check accepted a repeated 404.html"
+        fail=1
+    else echo "PASS: inline re-check refuses a repeated 404.html"; fi
+fi
+
 [ "$fail" = 0 ] && echo "ALL TESTS PASSED" || echo "TESTS FAILED"
 exit "$fail"

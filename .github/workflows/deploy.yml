@@ -230,12 +230,13 @@ jobs:
           }
           [[ "$WANT_DIGEST" =~ ^[0-9a-f]{64}$ ]] || fail "the verify job gave no valid digest"
           [ -n "$WANT_FILES" ] || fail "the verify job gave no file list"
-          # Exactly: index.html, copy.js, _headers and one <slug>/index.html per
-          # person (at least one), each once.
-          idx=0 cjs=0 hdr=0 people=0
+          # Exactly: index.html, 404.html, copy.js, _headers and one
+          # <slug>/index.html per person (at least one), each once.
+          idx=0 nf=0 cjs=0 hdr=0 people=0
           while IFS= read -r f; do
             case "$f" in
               index[.]html) idx=$((idx + 1)) ;;
+              404[.]html) nf=$((nf + 1)) ;;
               copy[.]js) cjs=$((cjs + 1)) ;;
               _headers) hdr=$((hdr + 1)) ;;
               *)
@@ -244,7 +245,7 @@ jobs:
                 ;;
             esac
           done <<<"$WANT_FILES"
-          [ "$idx$cjs$hdr" = 111 ] || fail "the file list must hold index.html, copy.js and _headers once each"
+          [ "$idx$nf$cjs$hdr" = 1111 ] || fail "the file list must hold index.html, 404.html, copy.js and _headers once each"
           [ "$people" -ge 1 ] || fail "the file list holds no person page"
           [ "$(printf '%s\n' "$WANT_FILES" | LC_ALL=C sort -u | wc -l)" = "$(printf '%s\n' "$WANT_FILES" | wc -l)" ] || fail "the file list repeats an entry"
           # A plain directory holding exactly those files and their directories,

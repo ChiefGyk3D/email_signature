@@ -101,6 +101,35 @@ expect_fail "missing copy.js"
 rebuild
 expect_pass "restored after missing copy.js"
 
+# The 404 page: plain, no script, no signature region, links back to the landing page.
+rm -f "$DIST/404.html"
+expect_fail "missing 404.html"
+rebuild
+expect_pass "restored after missing 404.html"
+F404="$DIST/404.html"
+for m in \
+    's#</main>#</main><script src="/copy.js" defer></script>#' \
+    's#</main>#</main><script>alert(1)</script>#' \
+    's#</main>#<script src="https://evil.example/x.js"></script></main>#' \
+    's#<main>#<main><div id="signature-desktop"></div><!--/signature-desktop-->#' \
+    's#<main>#<main><p id="signature-mobile">x</p>#' \
+    's#<main>#<main><button type="button" data-copy-target="signature-desktop">x</button>#' \
+    's#<main>#<main><a onclick="x()" href="/">x</a>#' \
+    's#<main>#<main><a href="https://evil.example/">x</a>#' \
+    's#<main>#<main><a href="javascript:alert(1)">x</a>#' \
+    's#<main>#<main><img src="https://evil.example/x.png" alt="x">#' \
+    's#href="/"#href="/elsewhere/"#' \
+    's#</main>#</main><p>#'; do
+    sed -i "$m" "$F404"
+    expect_fail "404.html changed by sed $m"
+    rebuild
+    expect_pass "restored after 404.html sed"
+done
+if grep -q '<script' "$F404"; then
+    echo "FAIL: built 404.html holds a script"
+    fail=1
+else echo "PASS: built 404.html holds no script"; fi
+
 # the allowlist also runs over the signature regions of the BUILT pages
 python3 -I - "$DIST/chiefgyk3d/index.html" <<'PY'
 import sys

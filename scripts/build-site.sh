@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the static signature site into dist/ (or $DIST):
-#   index.html (landing), <slug>/index.html per person, copy.js, _headers.
+#   index.html (landing), 404.html, <slug>/index.html per person, copy.js, _headers.
 # People come from scripts/people.txt. Signatures are read from the source files
 # at build time and inserted verbatim, never duplicated.
 set -euo pipefail
@@ -11,7 +11,7 @@ PEOPLE="${PEOPLE_FILE:-$ROOT/scripts/people.txt}"
     echo "missing $PEOPLE" >&2
     exit 1
 }
-rm -f -- "$DIST/index.html" "$DIST/copy.js" "$DIST/_headers"
+rm -f -- "$DIST/index.html" "$DIST/404.html" "$DIST/copy.js" "$DIST/_headers"
 mkdir -p "$DIST"
 
 python3 -I - "$ROOT" "$DIST" "$PEOPLE" <<'PY'
@@ -48,8 +48,8 @@ CSS = """
   .back { display: inline-block; min-height: 56px; line-height: 56px; margin: 0 0 8px; }
 """
 
-def page(title, body):
-    """body is bytes; returns the full page as bytes."""
+def page(title, body, script=True):
+    """body is bytes; returns the full page as bytes. script=False leaves out the /copy.js tag."""
     head = ("""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -62,11 +62,10 @@ def page(title, body):
 <body>
 <main>
 """ % (html.escape(title), CSS)).encode()
-    tail = b"""</main>
-<script src="/copy.js" defer></script>
-</body>
-</html>
-"""
+    tail = b"</main>\n"
+    if script:
+        tail += b'<script src="/copy.js" defer></script>\n'
+    tail += b"</body>\n</html>\n"
     return head + body + tail
 
 # landing
@@ -84,6 +83,13 @@ landing = """<h1>Email signatures</h1>
 %s<p>Source on <a href="https://github.com/ChiefGyk3D/email_signature">GitHub</a>.</p>
 """ % cards
 (dist / "index.html").write_bytes(page("Email signatures", landing.encode()))
+
+# 404 (Cloudflare Pages serves a root 404.html, with status 404, for an unknown path)
+not_found = """<h1>Page not found</h1>
+<p>That page does not exist.</p>
+<p><a class="btn" href="/">Back to the signatures</a></p>
+"""
+(dist / "404.html").write_bytes(page("Page not found", not_found.encode(), script=False))
 
 def block(kind, label, src, p):
     sig = (root / src).read_bytes()

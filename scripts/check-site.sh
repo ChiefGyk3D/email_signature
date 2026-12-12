@@ -24,7 +24,7 @@ for line in people_file.read_text().splitlines():
 if not people:
     errs.append("no people in " + str(people_file))
 
-for n in ["index.html", "copy.js", "_headers"] + [s + "/index.html" for s, _, _ in people]:
+for n in ["index.html", "404.html", "copy.js", "_headers"] + [s + "/index.html" for s, _, _ in people]:
     if not (dist / n).is_file():
         errs.append("missing dist/" + n)
 if errs:
@@ -351,7 +351,7 @@ class Page(HTMLParser):
             s.gap()
         if data.startswith("/signature-"):
             s.bad("end marker <!--%s--> without the region it closes" % data)
-    def finish(s, want_regions):
+    def finish(s, want_regions, want_script=True):
         s.close()
         s.gap()
         for open_tag in reversed(s.stack):
@@ -366,7 +366,10 @@ class Page(HTMLParser):
         targets = sorted(b[1] for b in s.buttons)
         if targets != sorted("signature-" + k for k in want_regions):
             s.bad("Copy buttons target %s (want one per signature: %s)" % (targets, sorted("signature-" + k for k in want_regions)))
-        if [x[0] for x in s.scripts] != ["/copy.js"]:
+        if not want_script:
+            if s.scripts:
+                s.bad("script tags %s (this page takes no script)" % [x[0] for x in s.scripts])
+        elif [x[0] for x in s.scripts] != ["/copy.js"]:
             s.bad("script tags %s (want exactly /copy.js)" % [x[0] for x in s.scripts])
         else:
             src, region, stack = s.scripts[0]
@@ -387,6 +390,7 @@ class Q(HTMLParser):
                     errs.append(p)
 
 pages = {"index.html": (dist / "index.html").read_bytes()}
+nf = (dist / "404.html").read_bytes()
 for slug, _, _ in people:
     pages[slug + "/index.html"] = (dist / slug / "index.html").read_bytes()
 for name, page in pages.items():
@@ -396,6 +400,20 @@ for name, page in pages.items():
     pg.finish([] if name == "index.html" else ["desktop", "mobile"])
     if page.count(b'<script') != 1 or page.count(b'<script src="/copy.js" defer></script>') != 1:
         errs.append("%s: want exactly the one /copy.js script" % name)
+
+# The 404 page: parsed whole like the others, but plain. No script of any kind,
+# no signature region or Copy control, and a way back to the landing page.
+q = Q(); q.feed(nf.decode("utf-8"))
+pg = Page("404.html")
+pg.feed(nf.decode("utf-8"))
+pg.finish([], want_script=False)
+low404 = nf.lower()
+if b"<script" in low404:
+    errs.append("404.html: must hold no script")
+if re.search(rb"id\s*=\s*[\"']?signature|data-copy-target|<button", low404):
+    errs.append("404.html: must hold no signature region and no Copy control")
+if b'href="/"' not in nf:
+    errs.append('404.html: must link back to the landing page (href="/")')
 
 if b'id="signature-' in pages["index.html"]:
     errs.append("landing page must not hold a signature block")

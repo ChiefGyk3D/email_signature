@@ -2,7 +2,7 @@
 # The one definition of what a built site may contain.
 #   site-manifest.sh list            print the expected files, one per line
 #   site-manifest.sh verify <dir>    require EXACTLY that set under <dir>
-# Expected: index.html, copy.js, _headers and <slug>/index.html for each person in
+# Expected: index.html, 404.html, copy.js, _headers and <slug>/index.html for each person in
 # scripts/people.txt ($PEOPLE_FILE overrides). Nothing else: no other file, no
 # other directory, no symlink, no device or pipe, and <dir> itself is no symlink.
 # Used by check-site.sh (CI, verify job, deploy re-check) and smoke-site.sh.
@@ -33,7 +33,7 @@ slugs() {
 }
 
 list() {
-    printf '%s\n' index.html copy.js _headers
+    printf '%s\n' index.html 404.html copy.js _headers
     slugs | sed 's#$#/index.html#'
 }
 

@@ -17,8 +17,8 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    swap what is deployed.
 2. `verify` downloads the `signature-site` artifact of exactly that run id and
    runs `SKIP_BUILD=1 DIST=site bash scripts/check-site.sh`. That first requires
-   the exact file set from `scripts/site-manifest.sh`: `index.html`, `copy.js`,
-   `_headers` and `<slug>/index.html` for each person in `scripts/people.txt`,
+   the exact file set from `scripts/site-manifest.sh`: `index.html`, `404.html`,
+   `copy.js`, `_headers` and `<slug>/index.html` for each person in `scripts/people.txt`,
    with no other file, directory or symlink. Then it checks hosts against
    `scripts/allowed-hosts.txt`, anchor links against the prefixes in
    `scripts/allowed-links.txt`, and the signatures against an element and
@@ -32,7 +32,7 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    `deploy/` (the Wrangler lockfile). Before any credential exists it installs
    Wrangler (`npm ci --ignore-scripts`), downloads `site-verified` and checks it
    with fixed inline shell against the verify job's outputs: the file list must
-   be `index.html`, `copy.js`, `_headers` and one `<slug>/index.html` per person,
+   be `index.html`, `404.html`, `copy.js`, `_headers` and one `<slug>/index.html` per person,
    the directory must hold exactly those regular files (no extra file, directory
    or symlink), and the sha256 over the sorted per-file digests must equal the
    verify job's. Then it fetches the credentials from Doppler over OIDC. Wrangler
@@ -60,7 +60,8 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    downloaded artifact. Every page and `copy.js` served must match the
    artifact's sha256; the CSP and `X-Content-Type-Options: nosniff` of each
    page, `copy.js` and the 404 for an unknown path must match the artifact's
-   `_headers`. No credentials.
+   `_headers`, and the 404 body must be the artifact's `404.html` byte for byte
+   (Cloudflare Pages serves a root `404.html` with status 404 for an unknown path). No credentials.
 
 Each job checks out only the files its scripts read (sparse checkout; `deploy`
 needs only `/deploy/`); `scripts/test-sparse-checkout.sh` runs each script in a
