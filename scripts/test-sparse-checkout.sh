@@ -69,7 +69,10 @@ DIST="$W/site" bash "$ROOT/scripts/build-site.sh" >/dev/null || {
 # run_job <job> <outdir> -> exit status of the job's script in the sparse dir
 run_job() {
     case "$1" in
-        verify | deploy) (cd "$2" && SKIP_BUILD=1 DIST="$W/site" bash scripts/check-site.sh) ;;
+        verify) (cd "$2" && SKIP_BUILD=1 DIST="$W/site" bash scripts/check-site.sh) ;;
+        # The credentialed job runs no repository script: it needs only the
+        # lockfile directory for `npm ci`.
+        deploy) (cd "$2" && test -f deploy/package.json && test -f deploy/package-lock.json) ;;
         smoke)
             # Nothing listens on port 1: a script that has every file it reads gets as
             # far as the request and fails there (exit 1). Exit 2 means a missing file.
@@ -90,7 +93,8 @@ verdict() { # job out rc -> 0 when the script found every file it needs
 required() {
     case "$1" in
         gate) echo "scripts/wait-for-ci-green.sh" ;;
-        verify | deploy) echo "/scripts/check-site.sh /scripts/site-manifest.sh /scripts/people.txt /scripts/allowed-hosts.txt /scripts/allowed-links.txt /*signature.html" ;;
+        verify) echo "/scripts/check-site.sh /scripts/site-manifest.sh /scripts/people.txt /scripts/allowed-hosts.txt /scripts/allowed-links.txt /*signature.html" ;;
+        deploy) echo "/deploy/" ;;
         smoke) echo "/scripts/smoke-site.sh /scripts/site-manifest.sh /scripts/people.txt" ;;
     esac
 }
@@ -106,6 +110,10 @@ for job in gate verify deploy smoke; do
         continue
     }
     jobs_seen=$((jobs_seen + 1))
+    if [ "$job" = deploy ] && [ "$(tr '\n' ' ' <"$W/entries")" != "/deploy/ " ]; then
+        echo "FAIL: the credentialed deploy job may check out only /deploy/, not: $(tr '\n' ' ' <"$W/entries")"
+        fail=1
+    fi
     run_job "$job" "$D" >"$W/out" 2>&1
     rc=$?
     if verdict "$job" "$W/out" "$rc"; then

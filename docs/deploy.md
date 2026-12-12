@@ -20,26 +20,51 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    the exact file set from `scripts/site-manifest.sh`: `index.html`, `copy.js`,
    `_headers` and `<slug>/index.html` for each person in `scripts/people.txt`,
    with no other file, directory or symlink. Then it checks hosts against
-   `scripts/allowed-hosts.txt` and the signatures against an element and
-   attribute allowlist, and uploads the result as `site-verified`. No secret.
-3. `deploy` is the only job with `id-token: write`. Before any secret exists it
-   installs Wrangler from `deploy/package-lock.json` (`npm ci --ignore-scripts`),
-   downloads `site-verified` and re-runs the same check. Then it fetches the
-   credentials from Doppler over OIDC. From that point no script of the
-   repository runs, only the pinned `deploy/node_modules/.bin/wrangler`
+   `scripts/allowed-hosts.txt`, anchor links against the prefixes in
+   `scripts/allowed-links.txt`, and the signatures against an element and
+   attribute allowlist and balanced-markup rules, and uploads the result as
+   `site-verified`. It also outputs the expected file list and one sha256 over
+   the sorted per-file digests of the verified directory. No credentials.
+3. `deploy` is the only job with `id-token: write`, and it runs no file from the
+   repository at any step. A script run before the login could append
+   `BASH_ENV` or `NODE_OPTIONS` to `$GITHUB_ENV` and have a later step load a
+   file from the checkout with the token present, so the checkout holds only
+   `deploy/` (the Wrangler lockfile). Before any credential exists it installs
+   Wrangler (`npm ci --ignore-scripts`), downloads `site-verified` and checks it
+   with fixed inline shell against the verify job's outputs: the file list must
+   be `index.html`, `copy.js`, `_headers` and one `<slug>/index.html` per person,
+   the directory must hold exactly those regular files (no extra file, directory
+   or symlink), and the sha256 over the sorted per-file digests must equal the
+   verify job's. Then it fetches the credentials from Doppler over OIDC. Wrangler
    (`pages project list --json`, `pages project create` when the project is not
-   listed, then `pages deploy`); `scripts/test-deploy-workflow.sh` fails if a
-   later step runs a repository path. The job runs harden-runner in `block` mode
-   with an explicit, unmeasured allow-list. If a host is missing, the first run
-   blocks it and the log names it (nothing was sent): add `host:443` to
-   `allowed-endpoints` and re-run.
-4. `smoke` runs `scripts/smoke-site.sh https://signature.chiefgyk3d.app site`
-   with the downloaded artifact. Every page and `copy.js` served must match the
-   artifact's sha256; the CSP comes from the artifact's `_headers`. No credentials.
+   listed, then `pages deploy`) runs as `cd <empty dir> && env -i` with only
+   `PATH`, `HOME` (a fresh empty directory under `$RUNNER_TEMP`), `CI`,
+   `WRANGLER_SEND_METRICS` and the two Cloudflare values, and gets the site
+   directory by absolute path, so no wrangler config, `.env` or `package.json` is
+   found and no `BASH_ENV`, `NODE_*` or `NPM_*` reaches it.
+   `scripts/test-deploy-workflow.sh` checks every step of the job, before and
+   after the login: it fails on any repository path, script or interpreter, any
+   write to or mention of `GITHUB_ENV` or `GITHUB_PATH`, any `env:` key that sets
+   `BASH_ENV`, `ENV`, `NODE_*`, `NPM_*`, `LD_*`, `PATH` or `WRANGLER_*`, and any
+   Wrangler call that is not scrubbed. Right before publishing, a step with the
+   job's own token (`contents: read`, `actions: read`; the only reason the job
+   holds `actions: read`) reads the default branch head with `gh api`: if it is
+   not the commit this run started for, the run prints a notice, publishes
+   nothing and succeeds, because a newer push run deploys. It also re-reads the
+   chosen CI run and fails if that run is no longer `success` for this commit.
+   The job runs harden-runner in `block` mode with an explicit, unmeasured
+   allow-list. If a host is missing, the first run blocks it and the log names it
+   (nothing was sent): add `host:443` to `allowed-endpoints` and re-run.
+4. `smoke` runs only when `deploy` published. It runs
+   `scripts/smoke-site.sh https://signature.chiefgyk3d.app site` with the
+   downloaded artifact. Every page and `copy.js` served must match the
+   artifact's sha256; the CSP and `X-Content-Type-Options: nosniff` of each
+   page, `copy.js` and the 404 for an unknown path must match the artifact's
+   `_headers`. No credentials.
 
-Each job checks out only the files its scripts read (sparse checkout);
-`scripts/test-sparse-checkout.sh` runs each script in a directory holding only
-that list and fails if a file is missing.
+Each job checks out only the files its scripts read (sparse checkout; `deploy`
+needs only `/deploy/`); `scripts/test-sparse-checkout.sh` runs each script in a
+directory holding only that list and fails if a file is missing.
 
 ## Repository variables (not secrets)
 

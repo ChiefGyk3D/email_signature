@@ -10,11 +10,12 @@
 #           checks and runs; holds no secret.
 #   verify  downloads the `signature-site` artifact of exactly that run,
 #           requires the exact file set, re-checks it, and re-uploads it as
-#           `site-verified`. No secret.
-#   deploy  the only job that holds credentials (id-token: write). Re-checks
-#           the download before any secret exists, then publishes it. After the
-#           credentials load it runs only the pinned Wrangler, never a script
-#           from the checkout.
+#           `site-verified`. It outputs the expected file list and one sha256
+#           over the sorted per-file digests. No secret.
+#   deploy  the only job that holds credentials (id-token: write). It runs NO
+#           repository file at any step: it checks the download against the
+#           verify job's file list and digest with fixed inline shell, logs in,
+#           and runs only the pinned Wrangler in a scrubbed environment.
 #   smoke   checks the live site against the verified artifact. No credentials.
 name: Deploy
 
@@ -78,6 +79,9 @@ jobs:
     needs: gate
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      files: ${{ steps.digest.outputs.files }}
+      digest: ${{ steps.digest.outputs.digest }}
     permissions:
       contents: read
       actions: read # download an artifact of another run (ci.yml)
@@ -116,6 +120,22 @@ jobs:
       - name: Exact file set, then the site checks
         run: SKIP_BUILD=1 DIST=site bash scripts/check-site.sh
 
+      # What the credentialed deploy job re-checks without any repository file:
+      # the expected file list (from the manifest) and a sha256 over the sorted
+      # per-file digests of the verified directory.
+      - name: Record the file list and the digest of the verified build
+        id: digest
+        run: |
+          set -euo pipefail
+          files="$(bash scripts/site-manifest.sh list | LC_ALL=C sort)"
+          digest="$(cd site && printf '%s\n' "$files" | LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum | cut -d' ' -f1)"
+          {
+            echo "digest=$digest"
+            echo "files<<EOF_SITE_FILES"
+            printf '%s\n' "$files"
+            echo "EOF_SITE_FILES"
+          } >>"$GITHUB_OUTPUT"
+
       - name: Upload the verified build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -126,15 +146,19 @@ jobs:
 
   deploy:
     name: Deploy to Cloudflare Pages
-    needs: verify
+    needs: [gate, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read # re-read the CI run's conclusion right before publishing
       id-token: write # Doppler OIDC; the only job that holds it
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     env:
-      WRANGLER_SEND_METRICS: "false"
       CLOUDFLARE_PAGES_PROJECT: signature
+      PINNED_WRANGLER: ${{ github.workspace }}/deploy/node_modules/.bin/wrangler
+      SITE_DIR: ${{ github.workspace }}/site
     steps:
       - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
@@ -155,24 +179,21 @@ jobs:
             raw.githubusercontent.com:443
             results-receiver.actions.githubusercontent.com:443
 
-      # Repository code runs only BEFORE the credentials load: check-site.sh
-      # (reads the download, no network). After them only the pinned Wrangler
-      # binary from deploy/node_modules runs; scripts/test-deploy-workflow.sh
-      # fails if a later step runs a repository path. Everything installs
+      # No repository file runs in this job, before or after the credentials
+      # load: a script run first could add BASH_ENV or NODE_OPTIONS to
+      # $GITHUB_ENV and have a later step load a file from the checkout with the
+      # token present. The checkout holds only the Wrangler lockfile; the
+      # download is checked against the verify job's file list and digest with
+      # fixed inline shell; Wrangler runs under env -i. The guard
+      # scripts/test-deploy-workflow.sh covers every step. Everything installs
       # before any secret exists, from the lockfile with install scripts off,
       # so a package never sees the token.
-      - name: Check out the Wrangler lockfile and the check scripts
+      - name: Check out the Wrangler lockfile only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
             /deploy/
-            /scripts/check-site.sh
-            /scripts/site-manifest.sh
-            /scripts/people.txt
-            /scripts/allowed-hosts.txt
-            /scripts/allowed-links.txt
-            /*signature.html
           sparse-checkout-cone-mode: false
 
       - name: Set up Node.js (Wrangler needs 22 or newer)
@@ -186,7 +207,6 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --no-audit --no-fund
-          node_modules/.bin/wrangler --version
 
       # After the checkout: actions/checkout cleans the workspace. Still before
       # any secret exists.
@@ -196,8 +216,52 @@ jobs:
           name: site-verified
           path: site
 
-      - name: Re-check the download before any credential exists
-        run: SKIP_BUILD=1 DIST=site bash scripts/check-site.sh
+      # Fixed inline shell, no repository file. The file list and the digest come
+      # from the verify job (job outputs); that job holds no credentials either.
+      - name: Check the download against the verify job
+        env:
+          WANT_DIGEST: ${{ needs.verify.outputs.digest }}
+          WANT_FILES: ${{ needs.verify.outputs.files }}
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error title=Deploy::$1"
+            exit 1
+          }
+          [[ "$WANT_DIGEST" =~ ^[0-9a-f]{64}$ ]] || fail "the verify job gave no valid digest"
+          [ -n "$WANT_FILES" ] || fail "the verify job gave no file list"
+          # Exactly: index.html, copy.js, _headers and one <slug>/index.html per
+          # person (at least one), each once.
+          idx=0 cjs=0 hdr=0 people=0
+          while IFS= read -r f; do
+            case "$f" in
+              index[.]html) idx=$((idx + 1)) ;;
+              copy[.]js) cjs=$((cjs + 1)) ;;
+              _headers) hdr=$((hdr + 1)) ;;
+              *)
+                [[ "$f" =~ ^[a-z0-9-]+/index[.]html$ ]] || fail "unexpected entry in the verify job's file list"
+                people=$((people + 1))
+                ;;
+            esac
+          done <<<"$WANT_FILES"
+          [ "$idx$cjs$hdr" = 111 ] || fail "the file list must hold index.html, copy.js and _headers once each"
+          [ "$people" -ge 1 ] || fail "the file list holds no person page"
+          [ "$(printf '%s\n' "$WANT_FILES" | LC_ALL=C sort -u | wc -l)" = "$(printf '%s\n' "$WANT_FILES" | wc -l)" ] || fail "the file list repeats an entry"
+          # A plain directory holding exactly those files and their directories,
+          # regular files only (a symlink or device has another type letter).
+          [ -d site ] && [ ! -L site ] || fail "site is not a plain directory"
+          want="$({
+            printf '%s\n' "$WANT_FILES" | sed 's/^/f /'
+            printf '%s\n' "$WANT_FILES" | sed -n 's#/[^/]*$##p' | LC_ALL=C sort -u | sed 's/^/d /'
+          } | LC_ALL=C sort)"
+          have="$(cd site && find . -mindepth 1 -printf '%y %P\n' | LC_ALL=C sort)"
+          if [ "$want" != "$have" ]; then
+            printf 'expected:\n%s\nfound:\n%s\n' "$want" "$have" | tr -c '[:print:]\n' '?' | sed 's/^/  | /'
+            fail "the download is not the verified file set (no extra file, directory or symlink)"
+          fi
+          got="$(cd site && printf '%s\n' "$WANT_FILES" | LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum | cut -d' ' -f1)"
+          [ "$got" = "$WANT_DIGEST" ] || fail "the download does not match the verify job's digest"
+          echo "The download is the verified build (digest $got)."
 
       # All three come from repository variables, never a default: an empty one
       # fails here, before anything is fetched (docs/deploy.md).
@@ -258,14 +322,21 @@ jobs:
           PRODUCTION_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          listing="$(deploy/node_modules/.bin/wrangler pages project list --json)"
+          # Wrangler runs from an empty directory with a fresh empty HOME and a
+          # scrubbed environment (env -i): no wrangler config, .env or
+          # package.json is found, and no BASH_ENV, NODE_* or NPM_* variable
+          # reaches it. Only PATH (for node), HOME, CI and the two Cloudflare values.
+          work="$(mktemp -d -p "$RUNNER_TEMP")"
+          home="$(mktemp -d -p "$RUNNER_TEMP")"
+          wr() { (cd "$work" && env -i PATH="$PATH" HOME="$home" CI=true WRANGLER_SEND_METRICS=false CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" "$PINNED_WRANGLER" "$@"); }
+          listing="$(wr pages project list --json)"
           rc=0
           printf '%s' "$listing" | jq -e --arg n "$CLOUDFLARE_PAGES_PROJECT" 'any(.[]; .["Project Name"] == $n)' >/dev/null || rc=$?
           case "$rc" in
             0) echo "Pages project $CLOUDFLARE_PAGES_PROJECT already exists." ;;
             1)
               echo "Pages project $CLOUDFLARE_PAGES_PROJECT is missing; creating it."
-              deploy/node_modules/.bin/wrangler pages project create "$CLOUDFLARE_PAGES_PROJECT" --production-branch "$PRODUCTION_BRANCH"
+              wr pages project create "$CLOUDFLARE_PAGES_PROJECT" --production-branch "$PRODUCTION_BRANCH"
               ;;
             *)
               echo "::error title=Deploy::could not read the Pages project list"
@@ -273,7 +344,43 @@ jobs:
               ;;
           esac
 
+      # Right before publishing, with the job's own GITHUB_TOKEN (contents: read
+      # and actions: read) and no repository file: if the default branch moved
+      # past the commit this run started for, a newer push run deploys, so this
+      # one skips with a notice and succeeds; if the CI run the gate chose is no
+      # longer a success (a later re-run failed), stop and fail.
+      - name: Skip when the branch moved, re-read the CI result
+        id: fresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ needs.gate.outputs.ci-run-id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/$DEFAULT_BRANCH" --jq .sha)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error title=Deploy::could not read the head of $DEFAULT_BRANCH"
+            exit 1
+          }
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice title=Deploy skipped::$DEFAULT_BRANCH is at ${head:0:12} and this run was started for ${GITHUB_SHA:0:12}; the newer push run deploys, nothing is published here."
+            echo "skip=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]] || {
+            echo "::error title=Deploy::no CI run id from the gate job"
+            exit 1
+          }
+          ci="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID" --jq '"\(.conclusion) \(.head_sha)"')"
+          if [ "$ci" != "success $GITHUB_SHA" ]; then
+            echo "::error title=Deploy::CI run $CI_RUN_ID is now '${ci%% *}' for this commit (it was success when the gate passed); not publishing."
+            exit 1
+          fi
+          echo "skip=false" >>"$GITHUB_OUTPUT"
+
       - name: Publish with Wrangler
+        id: publish
+        if: steps.fresh.outputs.skip != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
@@ -281,15 +388,22 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          deploy/node_modules/.bin/wrangler pages deploy site \
+          work="$(mktemp -d -p "$RUNNER_TEMP")"
+          home="$(mktemp -d -p "$RUNNER_TEMP")"
+          wr() { (cd "$work" && env -i PATH="$PATH" HOME="$home" CI=true WRANGLER_SEND_METRICS=false CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" "$PINNED_WRANGLER" "$@"); }
+          wr pages deploy "$SITE_DIR" \
             --project-name "$CLOUDFLARE_PAGES_PROJECT" \
             --branch "$BRANCH" \
             --commit-hash "$COMMIT_SHA" \
             --commit-message "Deploy ${COMMIT_SHA}"
+          echo "published=true" >>"$GITHUB_OUTPUT"
 
   smoke:
     name: Smoke test the live site
     needs: deploy
+    # Only when this run published; a skipped (stale) deploy leaves the live
+    # site to the newer run, whose own smoke job checks it.
+    if: needs.deploy.outputs.published == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
