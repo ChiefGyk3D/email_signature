@@ -47,7 +47,11 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    after the login: it fails on any repository path, script or interpreter, any
    write to or mention of `GITHUB_ENV` or `GITHUB_PATH`, any `env:` key that sets
    `BASH_ENV`, `ENV`, `NODE_*`, `NPM_*`, `LD_*`, `PATH` or `WRANGLER_*`, and any
-   Wrangler call that is not scrubbed. Right before publishing, a step with the
+   Wrangler call that is not scrubbed. It reads each `run:` block with a
+   quote-aware comment stripper (a `#` inside quotes is not a comment), allows only
+   a short list of command words, and allows only the five exact pinned `uses:`
+   references the job holds today; a new action or a new pin means editing that
+   list in the same reviewed change. Right before publishing, a step with the
    job's own token (`contents: read`, `actions: read`; the only reason the job
    holds `actions: read`) reads the default branch head with `gh api`: if it is
    not the commit this run started for, the run prints a notice, publishes

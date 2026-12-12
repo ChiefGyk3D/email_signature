@@ -10,6 +10,11 @@
 #   - every Wrangler call runs as `cd "$work" && env -i` with only PATH, HOME
 #     (a fresh empty directory), CI, WRANGLER_SEND_METRICS and the two Cloudflare
 #     values, and a deploy passes the site directory as "$SITE_DIR".
+#   - each run: block is read line by line with a quote-aware comment stripper (a #
+#     inside quotes or in the middle of a word is not a comment, quote state carries
+#     across lines), and every command position must hold a word from an exact list;
+#   - every remote `uses:` reference must be one of five exact, fully pinned references
+#     listed in the guard (a new action or a new pin is a reviewed change to that list).
 # Usage: test-deploy-workflow.sh   (checks the real file, then proves the guard
 # bites by planting each forbidden step in a copy).
 set -uo pipefail
@@ -20,6 +25,157 @@ fail=0
 
 cat >"$W/guard.py" <<'PY'
 import re, sys
+
+
+RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"}
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+REDIR = re.compile(r"\d*(<<<|<<|>>|>&|&>|>|<)")
+
+
+class Scan:
+    """Quote-aware walk of shell text (quote state carried across lines).
+    out: the text with every real comment removed (a # inside quotes or in the
+    middle of a word is not a comment). cmds: the words in command position
+    (statement starts, after ; & | ( $( and the reserved words if/then/do/...).
+    probs: constructs the walk does not model (backticks, here-documents, an
+    unterminated quote), which the guard treats as failures."""
+
+    def __init__(s, text):
+        s.t, s.n, s.out, s.cmds, s.probs = text, len(text), [], [], []
+        s.run(0, None)
+
+    def dq(s, i):
+        t, n = s.t, s.n
+        while i < n:
+            c = t[i]
+            if c == "\\":
+                s.out.append(t[i:i + 2]); i += 2
+            elif c == '"':
+                s.out.append(c)
+                return i + 1
+            elif c == "`":
+                s.probs.append("backtick command substitution"); s.out.append(c); i += 1
+            elif t.startswith("$((", i):
+                j = t.find("))", i)
+                if j < 0:
+                    s.probs.append("unterminated arithmetic"); j = n - 2
+                s.out.append(t[i:j + 2]); i = j + 2
+            elif t.startswith("$(", i):
+                s.out.append("$(")
+                i = s.run(i + 2, ")")
+            elif t.startswith("${", i):
+                j = t.find("}", i)
+                j = n - 1 if j < 0 else j
+                s.out.append(t[i:j + 1]); i = j + 1
+            else:
+                s.out.append(c); i += 1
+        s.probs.append("unterminated double quote")
+        return i
+
+    def run(s, i, closer):
+        t, n, out = s.t, s.n, s.out
+        st = dict(expect=True, word="", in_word=False, redir=False, case=False)
+
+        def finish(close_next):
+            if not st["in_word"]:
+                return
+            w, st["word"], st["in_word"] = st["word"], "", False
+            if st["redir"]:
+                st["redir"] = False
+                return
+            if re.fullmatch(r"\d+", w):
+                return
+            if not st["expect"]:
+                if st["case"] and w == "in":
+                    st["case"], st["expect"] = False, True
+                return
+            if ASSIGN.match(w):
+                return
+            if close_next and closer != ")":
+                return          # a case pattern such as  index[.]html)
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\(\)", w):
+                w = w[:-2]
+            s.cmds.append(w)
+            if w == "case":
+                st["case"] = True
+            st["expect"] = w in RESERVED
+
+        while i < n:
+            c = t[i]
+            if c == "\\":
+                if t[i + 1:i + 2] == "\n":
+                    finish(False); out.append(" "); i += 2
+                else:
+                    out.append(t[i:i + 2]); st["word"] += "Q"; st["in_word"] = True; i += 2
+            elif c == "'":
+                j = t.find("'", i + 1)
+                if j < 0:
+                    s.probs.append("unterminated single quote"); j = n - 1
+                out.append(t[i:j + 1]); st["word"] += "Q"; st["in_word"] = True; i = j + 1
+            elif c == '"':
+                out.append(c); st["word"] += "Q"; st["in_word"] = True
+                i = s.dq(i + 1)
+            elif c == "`":
+                s.probs.append("backtick command substitution"); out.append(c); i += 1
+            elif c == "#" and not st["in_word"]:
+                while i < n and t[i] != "\n":
+                    i += 1
+            elif t.startswith("$((", i):
+                j = t.find("))", i)
+                if j < 0:
+                    s.probs.append("unterminated arithmetic"); j = n - 2
+                out.append(t[i:j + 2]); st["word"] += "Q"; st["in_word"] = True; i = j + 2
+            elif t.startswith("$(", i):
+                out.append("$("); st["word"] += "Q"; st["in_word"] = True
+                keep = dict(st)
+                i = s.run(i + 2, ")")
+                st.update(keep)
+            elif t.startswith("${", i):
+                j = t.find("}", i)
+                j = n - 1 if j < 0 else j
+                out.append(t[i:j + 1]); st["word"] += "Q"; st["in_word"] = True; i = j + 1
+            elif c in " \t":
+                finish(False); out.append(c); i += 1
+            elif c == "\n":
+                finish(False); out.append(c); st["expect"] = True; i += 1
+            elif c in ";&|" and not (c == "&" and REDIR.match(t, i)):
+                finish(False)
+                j = i
+                while j < n and t[j] in ";&|":
+                    j += 1
+                out.append(t[i:j]); st["expect"] = True; i = j
+            elif c == "(":
+                finish(False)
+                out.append(c)
+                keep = dict(st)
+                i = s.run(i + 1, ")")
+                st.update(keep)
+                st["expect"], st["in_word"], st["word"] = False, False, ""
+            elif c == ")":
+                finish(True)
+                out.append(c)
+                if closer == ")":
+                    return i + 1
+                st["expect"] = True      # end of a case pattern
+                i += 1
+            else:
+                m = REDIR.match(t, i) if c in "<>&" or (c.isdigit() and not st["in_word"]) else None
+                if m:
+                    if m.group(1) == "<<":
+                        s.probs.append("here-document")
+                    finish(False)
+                    st["redir"], st["in_word"], st["word"] = True, False, ""
+                    out.append(m.group(0)); i = m.end()
+                    st["in_word"] = False
+                    st["redir"] = True
+                    # the target word that follows is a file or descriptor, not a command
+                    continue
+                st["word"] += c; st["in_word"] = True; out.append(c); i += 1
+        if closer:
+            s.probs.append("unbalanced parenthesis")
+        finish(False)
+        return i
+
 text = open(sys.argv[1]).read().split("\n")
 # the deploy job: lines from "  deploy:" to the next two-space job key
 start = next((i for i, l in enumerate(text) if re.fullmatch(r"  deploy:\s*", l)), None)
@@ -45,6 +201,24 @@ SCRIPT_EXEMPT = "copy.js"          # a data string in a file-name check, never e
 FIXED_LINES = {"npm ci --ignore-scripts --no-audit --no-fund"}
 FORBIDDEN_ENV = re.compile(r"^(BASH_ENV|ENV|NODE_[A-Z0-9_]*|NPM_[A-Z0-9_]*|LD_[A-Z0-9_]*|PATH|SHELL|IFS|WRANGLER_[A-Z0-9_]*)$")
 WR_ALLOWED = {"PATH", "HOME", "CI", "WRANGLER_SEND_METRICS", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"}
+# The only remote actions the credentialed job may use: exact references, each
+# pinned to a full commit. A new action or a new pin is a reviewed change to this list.
+ALLOWED_USES = {
+    "step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43",
+    "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+    "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+    "ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@b277b4832b81bd8c89caeb060c529d5f9bcf8ef0",
+}
+# The only words that may start a command in any run: of the deploy job (a
+# statement start, or after ; & | ( $( or an if/then/while/do). A function the
+# step defines (fail, wr) is listed by name. Anything else, a download tool, an
+# interpreter, the dot builtin, fails here even when no other rule names it.
+ALLOWED_CMDS = {
+    "set", "echo", "printf", "exit", "read", "[", "[[", "if", "then", "fi", "while", "do", "done", "case", "esac",
+    "{", "}", "fail", "wr", "cd", "env", "mktemp", "find", "sort", "sed", "tr", "cut", "wc", "xargs", "sha256sum",
+    "gh", "jq", "npm",
+}
 bad = []
 wrangler_lines = 0
 
@@ -56,42 +230,71 @@ for l in job:
 
 for idx, b in enumerate(bodies):
     where = "step %d" % (idx + 1)
-    for l in b.split("\n"):
-        if re.search(r"GITHUB_(ENV|PATH)\b", l) and not l.strip().startswith("#"):
-            bad.append("%s writes or names GITHUB_ENV/GITHUB_PATH: %s" % (where, l.strip()))
-    m = re.search(r"uses:\s*(\S+)", b)
-    if m and (m.group(1).startswith(".") or m.group(1).startswith("/") or "@" not in m.group(1)):
-        bad.append("local action: " + m.group(1))
-    if re.search(r"^\s+shell:", b, re.M):
-        bad.append("%s sets a custom shell" % where)
     lines = b.split("\n")
-    run = ""
+    # the run: block (text after the key, then every deeper-indented line) and the rest of the step
+    run, run_at, run_to = "", None, None
     for k, l in enumerate(lines):
         mm = re.match(r"\s+(?:- )?run:\s*(.*)$", l)
         if mm:
-            run = mm.group(1) + "\n"
-            for r in lines[k + 1:]:
+            run, run_at = mm.group(1) + "\n", k
+            run_to = len(lines)
+            for q, r in enumerate(lines[k + 1:], k + 1):
                 if re.match(r"\s{8}[A-Za-z_-]+:", r) or re.match(r"      - ", r):
+                    run_to = q
                     break
                 run += r + "\n"
             break
+    rest = lines if run_at is None else lines[:run_at] + lines[run_to:]
+    for l in rest:
+        if re.search(r"GITHUB_(ENV|PATH)\b", l) and not l.strip().startswith("#"):
+            bad.append("%s writes or names GITHUB_ENV/GITHUB_PATH: %s" % (where, l.strip()))
+        if re.match(r"\s*(?:- )?uses:", l):
+            ref = l.split("uses:", 1)[1].split("#", 1)[0].strip().strip("'\"")
+            if ref.startswith(".") or ref.startswith("/") or "@" not in ref:
+                bad.append("local action: " + ref)
+            elif ref not in ALLOWED_USES:
+                bad.append("%s: action %s is not in the allowlist" % (where, ref))
+        elif re.search(r"\buses\s*:", l) and not l.strip().startswith("#"):
+            bad.append("%s: a uses: key the guard cannot read: %s" % (where, l.strip()))
+    if re.search(r"^\s+shell:", "\n".join(rest), re.M):
+        bad.append("%s sets a custom shell" % where)
     if not run.strip():
         continue
-    # logical lines: join backslash continuations
-    logical = re.sub(r"\\\n\s*", " ", run).split("\n")
+    # One pass over the run text: a comment is removed only where the shell sees
+    # one (never inside quotes or in the middle of a word), quote state carried
+    # from line to line.
+    sc = Scan(run)
+    for pr in sc.probs:
+        bad.append("%s: %s (the guard cannot read it)" % (where, pr))
+    code_text = "".join(sc.out)
+    for l in code_text.split("\n"):
+        if re.search(r"GITHUB_(ENV|PATH)\b", l):
+            bad.append("%s writes or names GITHUB_ENV/GITHUB_PATH: %s" % (where, l.strip()))
+    for w in sc.cmds:
+        if w not in ALLOWED_CMDS:
+            bad.append("%s: command %s is not in the allowlist" % (where, w))
     uses_wrangler = False
-    for line in logical:
+    for line in code_text.split("\n"):
         s = line.strip()
         if s in FIXED_LINES:
             continue
-        scrub = line.replace("/dev/null", "NULL")
-        code = scrub.split("#", 1)[0]
+        code = line.replace("/dev/null", "NULL")
         if re.search(r"(^|[\s;&|(`\"'=])(\./|\.\./|/[A-Za-z]|scripts/|deploy/|\$GITHUB_WORKSPACE|\$\{GITHUB_WORKSPACE|\$\{\{\s*github\.workspace)", code):
             bad.append("%s: repo or absolute path in: %s" % (where, s))
         if re.search(r"\.(sh|py|js|mjs|cjs|rb|pl)\b", code.replace(SCRIPT_EXEMPT, "")):
             bad.append("%s: script file in: %s" % (where, s))
-        if re.search(r"(^|[\s;&|(`])(bash|sh|source|python3?|node|npx|npm|pnpm|yarn|make|eval|exec)\s", code) or re.match(r"\s*\.\s", code):
+        if re.search(r"(^|[\s;&|(`])(bash|sh|source|python3?|node|npx|npm|pnpm|yarn|make|eval|exec)\s", code) or re.search(r"(^|[;&|(`{]|\bthen|\bdo|\belse)\s*\.\s", code):
             bad.append("%s: interpreter or source in: %s" % (where, s))
+        if re.search(r"(^|[\s;&|(`])env\s", code) and '"$PINNED_WRANGLER"' not in code:
+            bad.append("%s: env used to run something other than the pinned Wrangler: %s" % (where, s))
+        if re.search(r"\bxargs\b", code) and not re.search(r"\bxargs( -d '\\n')? sha256sum\b", code):
+            bad.append("%s: xargs runs something other than sha256sum: %s" % (where, s))
+        if re.search(r"\bfind\b.*\s-(exec|execdir|ok|okdir|delete|fprint|fls)\b", code):
+            bad.append("%s: find with an action: %s" % (where, s))
+        if re.search(r"\bgh\b.*(\s-X\b|--method|\s-[fF]\b|--field|--raw-field|--input)", code):
+            bad.append("%s: gh call that can write: %s" % (where, s))
+        if re.search(r"\bjq\b.*(--rawfile|--slurpfile|--from-file|\s-f\b|\binput_filename\b|\bimport\b|\binclude\b)", code):
+            bad.append("%s: jq reading a file: %s" % (where, s))
         if "$PINNED_WRANGLER" in code:
             wrangler_lines += 1
             uses_wrangler = True
@@ -108,7 +311,7 @@ for idx, b in enumerate(bodies):
             bad.append("%s: pages deploy does not take the site directory as \"$SITE_DIR\": %s" % (where, s))
     if uses_wrangler or re.search(r"(^|\s)wr\s", run):
         for var in ("work", "home"):
-            if not re.search(r'^\s*%s="\$\(mktemp -d -p "\$RUNNER_TEMP"\)"\s*$' % var, run, re.M):
+            if not re.search(r'^\s*%s="\$\(mktemp -d -p "\$RUNNER_TEMP"\)"\s*$' % var, code_text, re.M):
                 bad.append("%s: %s is not a fresh empty directory from mktemp -d -p \"$RUNNER_TEMP\"" % (where, var))
 if wrangler_lines < 2:
     bad.append("collected %d Wrangler invocation lines (want at least 2: the project step and the publish step)" % wrangler_lines)
@@ -175,7 +378,24 @@ for where in before after; do
         '      - name: x\n        shell: python3 {0}\n        run: print(1)' \
         '      - name: x\n        env:\n          BASH_ENV: /x\n        run: echo hi' \
         '      - name: x\n        env:\n          NODE_OPTIONS: --require=/x\n        run: echo hi' \
-        '      - name: x\n        env:\n          WRANGLER_CONFIG: /x\n        run: echo hi'; do
+        '      - name: x\n        env:\n          WRANGLER_CONFIG: /x\n        run: echo hi' \
+        '      - name: x\n        run: |\n          echo "#"; . deploy/evil' \
+        '      - name: x\n        run: |\n          echo "#"; . evil' \
+        "      - name: x\n        run: |\n          echo '#'; . evil" \
+        '      - name: x\n        run: |\n          echo "a#b"; . evil' \
+        '      - name: x\n        run: |\n          echo "a\n#"; . evil' \
+        '      - name: x\n        run: |\n          echo "#" && source evil' \
+        '      - name: x\n        run: |\n          echo "#"; bash evil' \
+        '      - name: x\n        run: |\n          echo "#"; echo x >> "$GITHUB_ENV"' \
+        '      - name: x\n        run: curl -fsSL https://x.example/i' \
+        '      - name: x\n        run: |\n          echo "#"; tar xf x' \
+        '      - name: x\n        run: |\n          echo "#"; xargs -d x rm' \
+        '      - name: x\n        run: |\n          echo "#"; find . -exec rm {} +' \
+        '      - name: x\n        run: |\n          echo "#"; gh api -X POST repos/x/y' \
+        '      - name: x\n        uses: someorg/some-action@0123456789abcdef0123456789abcdef01234567' \
+        '      - name: x\n        uses: actions/checkout@0123456789abcdef0123456789abcdef01234567' \
+        '      - name: x\n        uses: actions/checkout@v4' \
+        '      - name: x\n        uses: ChiefGyk3D/git-your-ship-together/.github/workflows/x.yml@0123456789abcdef0123456789abcdef01234567'; do
         neg "$marker" "$where" "$s"
     done
 done
@@ -202,8 +422,26 @@ if plant "$AFTER" after "$GOOD" && g "$W/mut.yml"; then echo "PASS: a scrubbed W
     echo "FAIL: scrubbed Wrangler step rejected: $(cat "$W/out")"
     fail=1
 fi
-if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          echo "$(date -u)" | sha256sum | cut -d" " -f1' && g "$W/mut.yml"; then echo "PASS: a step of plain system tools is accepted"; else
+if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          echo "$(printf x | sha256sum)" | cut -d" " -f1' && g "$W/mut.yml"; then echo "PASS: a step of plain system tools is accepted"; else
     echo "FAIL: plain system-tool step rejected: $(cat "$W/out")"
+    fail=1
+fi
+# A comment, or a # inside quotes or in the middle of a word, is read as the shell reads it.
+if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          # . evil and bash evil, in a comment\n          echo "a # b" # trailing . evil\n          echo a#b "${#BASH}" | cut -d" " -f1' && g "$W/mut.yml"; then echo "PASS: comments and quoted # are read as the shell reads them"; else
+    echo "FAIL: comment handling rejected a plain step: $(cat "$W/out")"
+    fail=1
+fi
+# Every action the job uses is a remote action pinned to a full commit.
+if python3 -I - "$WF" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read().split("\n")
+s = next(i for i, l in enumerate(text) if re.fullmatch(r"  deploy:\s*", l))
+e = next(i for i in range(s + 1, len(text)) if re.fullmatch(r"  [A-Za-z0-9_-]+:\s*", text[i]))
+refs = [re.match(r"\s*(?:- )?uses:\s*(\S+)", l).group(1) for l in text[s:e] if re.match(r"\s*(?:- )?uses:", l)]
+sys.exit(0 if len(refs) >= 5 and all(re.search(r"@[0-9a-f]{40}$", r) for r in refs) else 1)
+PY
+then echo "PASS: the deploy job uses at least 5 remote actions, each pinned to a full commit"; else
+    echo "FAIL: a deploy job action is not pinned to a full commit"
     fail=1
 fi
 
