@@ -1,16 +1,30 @@
-# Signature copy page
+# Signature copy site
 
-A static page for https://signature.chiefgyk3d.app. Open it on a phone, tap Copy signature, and paste into the Outlook mobile signature box. It has no third-party scripts, fonts or trackers, and it holds nothing beyond what `mobile_signature.html` already contains.
+A small static site for https://signature.chiefgyk3d.app with no third-party scripts, fonts or trackers.
+
+| Path | Content |
+|---|---|
+| `/` | Landing page: short steps and one card per person |
+| `/<slug>/` | That person's desktop and mobile signature, each with its own Copy button |
+| `/copy.js` | The one script; each button's `data-copy-target` names the block id |
+
+Each signature sits in `<div id="signature-desktop">` or `<div id="signature-mobile">`, inserted verbatim from the source file. On a phone, paste the MOBILE version into Outlook mobile (it may flatten some styling).
 
 ## Build
 
 ```
-bash scripts/build-site.sh     # writes dist/ (index.html, copy.js, _headers)
-bash scripts/check-site.sh     # builds, then checks the output
+bash scripts/build-site.sh       # writes dist/ (index.html, <slug>/index.html, copy.js, _headers)
+bash scripts/check-site.sh       # builds, then checks every page against its source files
 bash scripts/test-check-site.sh  # proves the check fails on planted defects
 ```
 
-The signature is read from `mobile_signature.html` at build time and inserted verbatim into `<div id="signature">`. It is never duplicated in the repo.
+The check fails if a source file holds a `<script>`, or a `<style>` block while the CSP lacks `style-src 'unsafe-inline'`. A `<style>` block is allowed by today's CSP and reported as a NOTE (Outlook mobile may strip it).
+
+## Add a person
+
+1. Add the two source files (desktop and mobile) to the repo root.
+2. Add one line to `scripts/people.txt`: `slug|Display name|desktop file|mobile file|card text`.
+3. Run `bash scripts/check-site.sh`. The smoke check reads the same file.
 
 ## Content Security Policy
 
@@ -26,4 +40,4 @@ Handled in a later change.
 
 ## Post-deploy smoke check
 
-`scripts/smoke-site.sh <base-url>` (or `SITE_URL`) checks a deployed site: `/` is 200 HTML, exactly one CSP header equal to the `_headers` policy (`SMOKE_HEADERS_FILE`, default `./_headers`), nosniff, one signature block and only the `/copy.js` script with no `javascript:` URL or `on*` handler, `/copy.js` is served as JavaScript with nosniff, and an unknown path is 404. It uses https only (http only for 127.0.0.1 and localhost) and follows no redirects. `bash scripts/test-smoke-site.sh` proves it against a local server.
+`scripts/smoke-site.sh <base-url>` (or `SITE_URL`) checks a deployed site. Every page gets exactly one CSP header equal to the `_headers` policy (`SMOKE_HEADERS_FILE`, default `./_headers`), nosniff and only the `/copy.js` script, with no `javascript:` URL or `on*` handler. `/` is 200 HTML with no signature block; `/<slug>/` for each person in `scripts/people.txt` (`SMOKE_PEOPLE_FILE`) is 200 with exactly one desktop and one mobile block; `/copy.js` is served as JavaScript with nosniff; an unknown path is 404. It uses https only (http only for 127.0.0.1 and localhost) and follows no redirects. `bash scripts/test-smoke-site.sh` proves it against a local server.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Post-deploy smoke check for the static signature page.
 # Usage: smoke-site.sh <base-url>   (or set SITE_URL)
+# SMOKE_PEOPLE_FILE: people list (default scripts/people.txt) naming the person pages to expect.
 # SMOKE_HEADERS_FILE: the _headers file holding the expected CSP (default ./_headers).
 # https only, except 127.0.0.1 and localhost (for the local test). No redirects followed.
 set -uo pipefail
@@ -37,6 +38,13 @@ fetch() {
 hdr() { sed -n "s/^$2:[[:space:]]*//Ip" "$W/$1.hh"; }
 ctype() { hdr "$1" content-type | head -n1; }
 
+# slugs from the people file
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PEOPLE="${SMOKE_PEOPLE_FILE:-$SELF/people.txt}"
+[ -f "$PEOPLE" ] || { echo "people file not found: $PEOPLE" >&2; exit 2; }
+SLUGS="$(grep -v '^[[:space:]]*#' "$PEOPLE" | grep -v '^[[:space:]]*$' | cut -d'|' -f1)"
+[ -n "$SLUGS" ] || { echo "no people in $PEOPLE" >&2; exit 2; }
+
 fetch root /
 rc="$(ctype root)"
 if [ "$CODE" = 200 ] && [[ "$rc" == [Tt]ext/html* ]]; then pass "1 GET / is 200 text/html"
@@ -51,13 +59,18 @@ else pass "2 exactly one CSP, matches $HDRS"; fi
 if hdr root x-content-type-options | head -n1 | grep -qix 'nosniff'; then pass "3 X-Content-Type-Options nosniff on /"
 else bad "3 X-Content-Type-Options: nosniff missing on /"; fi
 
-msg="$(python3 -I - "$W/root.b" <<'PY'
-import sys, re
+# body_check <file> <want-signature-blocks 0|1>: prints the first problem, or nothing
+body_check() {
+python3 -I - "$1" "$2" <<'PY'
+import sys
 from html.parser import HTMLParser
 raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+want = int(sys.argv[2])
 errs = []
-n = raw.count('id="signature"')
-if n != 1: errs.append('id="signature" count=%d (want 1)' % n)
+for kind in ("desktop", "mobile"):
+    n = raw.count('id="signature-%s"' % kind)
+    if n != want: errs.append('id="signature-%s" count=%d (want %d)' % (kind, n, want))
+if raw.count('id="signature"') != 0: errs.append('stray id="signature"')
 scripts = []
 class P(HTMLParser):
     def handle_starttag(s, tag, attrs):
@@ -72,19 +85,39 @@ P().feed(raw)
 if scripts != ["/copy.js"]: errs.append("script tags=%r (want exactly ['/copy.js'])" % (scripts,))
 print(errs[0] if errs else "")
 PY
-)"
-if [ -z "$msg" ]; then pass "4 body: one signature id, only /copy.js script, no javascript: or on* handler"
-else bad "4 body: $msg"; fi
+}
+
+msg="$(body_check "$W/root.b" 0)"
+if [ -z "$msg" ]; then pass "4 /: no signature block, only the /copy.js script, no javascript: or on* handler"
+else bad "4 /: $msg"; fi
+
+n=5
+for slug in $SLUGS; do
+  fetch "p_$slug" "/$slug/"
+  pc="$(ctype "p_$slug")"
+  pn="$(hdr "p_$slug" content-security-policy | grep -c .)"
+  pcsp="$(hdr "p_$slug" content-security-policy | head -n1)"
+  if [ "$CODE" != 200 ] || ! [[ "$pc" == [Tt]ext/html* ]]; then bad "$n /$slug/ status=$CODE content-type=${pc:-none} (want 200 text/html)"
+  elif [ "$pn" != 1 ] || [ "$pcsp" != "$EXPECT_CSP" ]; then bad "$n /$slug/ CSP count=$pn or differs from $HDRS"
+  elif ! hdr "p_$slug" x-content-type-options | head -n1 | grep -qix 'nosniff'; then bad "$n /$slug/ nosniff missing"
+  else
+    msg="$(body_check "$W/p_$slug.b" 1)"
+    if [ -z "$msg" ]; then pass "$n /$slug/ is 200 HTML, CSP, nosniff, one desktop and one mobile block, only /copy.js"
+    else bad "$n /$slug/: $msg"; fi
+  fi
+  n=$((n + 1))
+done
 
 fetch js /copy.js
 jc="$(ctype js)"
 if [ "$CODE" = 200 ] && [[ "$jc" =~ [Jj]ava[Ss]cript|ecmascript ]] && hdr js x-content-type-options | head -n1 | grep -qix 'nosniff'; then
-  pass "5 GET /copy.js is 200, javascript type, nosniff"
-else bad "5 GET /copy.js status=$CODE content-type=${jc:-none} nosniff=$(hdr js x-content-type-options | head -n1)"; fi
+  pass "$n GET /copy.js is 200, javascript type, nosniff"
+else bad "$n GET /copy.js status=$CODE content-type=${jc:-none} nosniff=$(hdr js x-content-type-options | head -n1)"; fi
+n=$((n + 1))
 
 fetch nf /this-page-does-not-exist
-if [ "$CODE" = 404 ]; then pass "6 unknown path is 404"
-else bad "6 unknown path status=$CODE (want 404)"; fi
+if [ "$CODE" = 404 ]; then pass "$n unknown path is 404"
+else bad "$n unknown path status=$CODE (want 404)"; fi
 
 [ "$fail" = 0 ] && echo "SMOKE OK" || echo "SMOKE FAILED"
 exit "$fail"

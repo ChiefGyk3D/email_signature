@@ -26,10 +26,17 @@ class H(BaseHTTPRequestHandler):
         path = self.path
         if path == "/" and mode == "root500": return self.out(500, "text/plain", b"boom", False)
         if path == "/copy.js" and mode == "js404": return self.out(404, "text/plain", b"nf", True)
-        if path == "/":
-            body = (dist / "index.html").read_bytes()
+        if path in ("/", "/chiefgyk3d/", "/jxstdev/"):
+            if mode == "missing_person" and path == "/jxstdev/": return self.out(404, "text/plain", b"nf", True)
+            body = (dist / path.strip("/") / "index.html").read_bytes()
             if mode == "extra_script": body = body.replace(b"</body>", b'<script src="/copy.js"></script></body>')
-            if mode == "handler": body = body.replace(b'<button type="button"', b'<button onclick="x()" type="button"')
+            if mode == "handler": body = body.replace(b"<main>", b'<main><a onclick="x()" href="/">x</a>')
+            if mode == "dup_block" and path == "/jxstdev/":
+                body = body.replace(b'<div id="signature-mobile">', b'<div id="signature-mobile"></div><div id="signature-mobile">')
+            if mode == "missing_block" and path == "/chiefgyk3d/":
+                body = body.replace(b'id="signature-desktop"', b'id="x"')
+            if mode == "root_block" and path == "/":
+                body = body.replace(b"<main>", b'<main><div id="signature-desktop"></div>')
             return self.out(200, "text/html; charset=utf-8", body, mode != "no_nosniff", mode == "dup_csp")
         if path == "/copy.js":
             return self.out(200, "text/javascript", (dist / "copy.js").read_bytes(), True)
@@ -77,6 +84,10 @@ expect_fail dup_csp "duplicate CSP header"
 expect_fail no_nosniff "missing nosniff"
 expect_fail extra_script "second script tag"
 expect_fail handler "inline on* handler"
+expect_fail missing_person "missing person page (/jxstdev/ 404)"
+expect_fail dup_block "duplicated signature block on a person page"
+expect_fail missing_block "missing signature block on a person page"
+expect_fail root_block "signature block on the landing page"
 expect_fail js404 "copy.js 404"
 expect_fail root500 "/ returning 500"
 expect_fail soft200 "unknown path returning 200"
@@ -90,6 +101,9 @@ for u in "http://localhost:x@evil.example/" "http://127.0.0.1:80@evil.example/" 
   if [ "$rc" = 2 ]; then echo "PASS: rejected ($u) exit 2"; else echo "FAIL: ($u) exit=$rc, want 2"; fail=1; fi
 done
 if [ "$(wc -l <"$W/requests")" = 0 ]; then echo "PASS: rejected URLs sent no request"; else echo "FAIL: fake server saw requests"; fail=1; fi
+# people file naming a page the site lacks
+printf 'ghost|Ghost|a.html|b.html|x\n' >"$W/ghost_people"
+if SMOKE_PEOPLE_FILE="$W/ghost_people" bash "$ROOT/scripts/smoke-site.sh" "$BASE" >/dev/null 2>&1; then echo "FAIL: unknown person page not detected"; fail=1; else echo "PASS: unknown person page detected"; fi
 # wrong CSP value
 echo "  Content-Security-Policy: default-src 'self'" >"$W/other_headers"
 if SMOKE_HEADERS_FILE="$W/other_headers" bash "$ROOT/scripts/smoke-site.sh" "$BASE" >/dev/null 2>&1; then echo "FAIL: CSP mismatch not detected"; fail=1; else echo "PASS: CSP mismatch detected"; fi
