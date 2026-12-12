@@ -52,11 +52,13 @@ class H(BaseHTTPRequestHandler):
             if mode == "js_diff": js = js[:-1] + b"X"
             return self.out(200, "text/javascript", js, True)
         if mode == "soft200": return self.out(200, "text/html", b"<p>soft</p>", True)
-        self.out(404, "text/plain", b"not found", True)
-    def out(self, code, ct, body, nosniff, dup=False):
+        # the unknown-path 404: plant a headerless, wrong-CSP or duplicate-CSP one
+        self.out(404, "text/plain", b"not found", mode not in ("nf_nonosniff", "nf_noheaders"),
+                 mode == "nf_dupcsp", mode != "nf_noheaders" and mode != "nf_nocsp", "default-src *" if mode == "nf_wrongcsp" else csp)
+    def out(self, code, ct, body, nosniff, dup=False, csp_on=True, csp_value=csp):
         self.send_response(code)
         self.send_header("Content-Type", ct)
-        self.send_header("Content-Security-Policy", csp)
+        if csp_on: self.send_header("Content-Security-Policy", csp_value)
         if dup: self.send_header("Content-Security-Policy", "default-src 'none'")
         if nosniff: self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
@@ -132,6 +134,11 @@ expect_fail old_page "older page (stale content)"
 expect_fail root_diff "landing page differing from the artifact"
 expect_fail js_diff "copy.js differing from the artifact"
 expect_fail soft200 "unknown path returning 200"
+expect_fail nf_noheaders "404 without CSP and nosniff"
+expect_fail nf_nocsp "404 without a Content-Security-Policy header"
+expect_fail nf_nonosniff "404 without X-Content-Type-Options: nosniff"
+expect_fail nf_wrongcsp "404 with a different Content-Security-Policy"
+expect_fail nf_dupcsp "404 with two Content-Security-Policy headers"
 # the artifact directory is required, and must itself be the exact file set
 rc=0
 env -u SMOKE_ARTIFACT_DIR bash "$ROOT/scripts/smoke-site.sh" "$BASE" >/dev/null 2>&1 || rc=$?

@@ -170,9 +170,13 @@ else bad "$n GET /copy.js status=$CODE content-type=${jc:-none} nosniff=$(hdr js
 n=$((n + 1))
 
 fetch nf /this-page-does-not-exist
-if [ "$CODE" = 404 ]; then
-    pass "$n unknown path is 404"
-else bad "$n unknown path status=$CODE (want 404)"; fi
+if [ "$CODE" != 404 ]; then
+    bad "$n unknown path status=$CODE (want 404)"
+elif [ "$(hdr nf content-security-policy | grep -c .)" != 1 ] || [ "$(hdr nf content-security-policy | head -n1)" != "$EXPECT_CSP" ]; then
+    bad "$n unknown path 404 CSP count or value differs from $HDRS"
+elif ! hdr nf x-content-type-options | head -n1 | grep -qix 'nosniff'; then
+    bad "$n unknown path 404 lacks X-Content-Type-Options: nosniff"
+else pass "$n unknown path is 404 with the artifact's CSP and nosniff"; fi
 
 [ "$fail" = 0 ] && echo "SMOKE OK" || echo "SMOKE FAILED"
 exit "$fail"
