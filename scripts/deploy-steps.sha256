@@ -6,6 +6,8 @@
 # Updating this file is the reviewed act: a change to the deploy job needs a
 # security review of the workflow diff first (docs/deploy.md). Regenerate with
 #   bash scripts/test-deploy-workflow.sh --print-digests
+# The first line, 'whole file', is the sha256 of the exact bytes of .github/workflows/deploy.yml: any edit anywhere in the file (a comment included) fails until this file is regenerated.
+8bcc2009a76d3ea2cf7ce775c4505d621b2aee72922dc93a2029a77f67043c1a  whole file
 14b6517873fa3d7573af35062d8f09ff70f6fc7e7ffe1e345446577db316ae57  job header
 cbe192ce310e86957ad179918d423aa3d22549ae4182b5716a15aa28d7897d16  uses step-security/harden-runner
 1f1e6c3dc96a2106bb21849295341c6e4f9f5ff3cc36ddc589f64f2d8e0165ed  Check out the Wrangler lockfile only
@@ -16,6 +18,6 @@ f8e75ead45701c4a6ee0a7794ae599f094cb5c2f6a32435722dd150166e7d351  Check the down
 818138c9410fd09ec037b10fff54812e6ef87ab18af9209fd18ac6e737c8e165  Require the Doppler variables
 1992bb3983eb8f8f255d98288e18b60684483dcbb9ea162adc13302eab1950e8  Fetch Cloudflare credentials from Doppler
 2435274004e488edf177920b158c925e5fc1f6432b53b2815cbdd4970a257634  Require Cloudflare credentials
-36750d5de0857309b625f2b3946872bd7a6678a446963b4c758fad3a5d9922bd  Skip when the branch moved or CI changed
+940a761b31d485d7957ade91299eee3b35174a51dfc5d5e6dec1fe736b241c3c  Skip when the branch moved or CI changed
 f10f3a8aa10aad211dd66712c547862fb7c041a71fe4218a73fc912aec75a1e7  Ensure the Pages project exists
 0d57e315862e554c5d384974903387aae84dd3db47e24455ebd9a6ffc6121a60  Publish with Wrangler

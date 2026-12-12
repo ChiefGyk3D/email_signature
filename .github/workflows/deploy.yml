@@ -344,34 +344,68 @@ jobs:
             exit 1
           }
           # The newest push run of ci.yml on this commit and branch, whatever it is
-          # now: pending, failed or passed. All pages are read (100 per page, at
-          # most 10 pages), then the runs are ordered as the gate script orders
-          # them: by start time, a run with no start time yet counting as the
-          # newest (the same sentinel as scripts/wait-for-ci-green.sh), then by
-          # numeric id. One tab-separated line per run keeps every value non-empty.
+          # now: pending, failed or passed. Every page is read (100 per page) and
+          # must be well formed: .workflow_runs an array and .total_count a number,
+          # the same on every page. The runs read must add up to total_count, and
+          # total_count may not exceed 1000 (10 pages). Anything else fails with an
+          # error, as does a failed API call or an unparsable answer. The runs are
+          # then ordered as the gate script orders them: by start time, a run with
+          # no start time yet counting as the newest (the same sentinel as
+          # scripts/wait-for-ci-green.sh), then by numeric id. One tab-separated
+          # line per run keeps every value non-empty.
           tab="$(printf '\t')"
           lines=""
           page=1
+          seen=0
+          total=-1
           more=1
           while [ "$more" = 1 ]; do
             if [ "$page" -gt 10 ]; then
-              echo "::error title=Deploy::more than 10 pages (1000 runs) of ci.yml runs on this commit; not publishing."
+              echo "::error title=Deploy::more than 10 pages of ci.yml runs on this commit; not publishing."
               exit 1
             fi
-            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=$DEFAULT_BRANCH&per_page=100&page=$page")"
-            got="$(printf '%s' "$runs" | jq -r --arg s "$GITHUB_SHA" --arg b "$DEFAULT_BRANCH" '(.workflow_runs // [])[] | select(.event == "push" and .head_branch == $b and .head_sha == $s) | [(.run_started_at // "9999-12-31T23:59:59Z"), ((.id // 0) | tostring), (.conclusion // "-")] | @tsv')"
-            lines="$lines$got"$'\n'
-            count="$(printf '%s' "$runs" | jq -r '(.workflow_runs // []) | length')"
-            [[ "$count" =~ ^[0-9]+$ ]] || {
-              echo "::error title=Deploy::could not read the ci.yml run list"
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=$DEFAULT_BRANCH&per_page=100&page=$page")" || {
+              echo "::error title=Deploy::could not read page $page of the ci.yml run list"
               exit 1
             }
-            if [ "$count" -ge 100 ]; then
-              page=$((page + 1))
-            else
+            shape="$(printf '%s' "$runs" | jq -r 'if (type == "object") and ((.workflow_runs | type) == "array") and ((.total_count | type) == "number") and (.total_count >= 0) and (.total_count == (.total_count | floor)) then "\(.total_count | floor) \(.workflow_runs | length)" else "bad" end')" || {
+              echo "::error title=Deploy::page $page of the ci.yml run list is not valid JSON"
+              exit 1
+            }
+            [[ "$shape" =~ ^[0-9]+\ [0-9]+$ ]] || {
+              echo "::error title=Deploy::page $page of the ci.yml run list has no workflow_runs array or no numeric total_count"
+              exit 1
+            }
+            read -r page_total page_count <<<"$shape"
+            if [ "$total" = -1 ]; then
+              total="$page_total"
+              if [ "$total" -gt 1000 ]; then
+                echo "::error title=Deploy::more than 1000 ci.yml runs ($total) on this commit; not publishing."
+                exit 1
+              fi
+            elif [ "$page_total" != "$total" ]; then
+              echo "::error title=Deploy::total_count changed from $total to $page_total between pages of the ci.yml run list"
+              exit 1
+            fi
+            got="$(printf '%s' "$runs" | jq -r --arg s "$GITHUB_SHA" --arg b "$DEFAULT_BRANCH" '.workflow_runs[] | select(.event == "push" and .head_branch == $b and .head_sha == $s) | [(.run_started_at // "9999-12-31T23:59:59Z"), ((.id // 0) | tostring), (.conclusion // "-")] | @tsv')" || {
+              echo "::error title=Deploy::could not read the runs on page $page of the ci.yml run list"
+              exit 1
+            }
+            lines="$lines$got"$'\n'
+            seen=$((seen + page_count))
+            if [ "$seen" -ge "$total" ]; then
               more=0
+            elif [ "$page_count" = 0 ]; then
+              echo "::error title=Deploy::page $page of the ci.yml run list is empty but only $seen of $total runs were read; not publishing."
+              exit 1
+            else
+              page=$((page + 1))
             fi
           done
+          if [ "$seen" != "$total" ]; then
+            echo "::error title=Deploy::read $seen ci.yml runs but total_count is $total; not publishing."
+            exit 1
+          fi
           lines="$(printf '%s' "$lines" | sed '/^$/d')"
           newest_id="-"
           newest_conclusion="-"

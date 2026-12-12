@@ -58,7 +58,18 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    updated in the same change (it prints the step name and both digests). Editing
    the deploy job therefore requires a security review of the workflow diff; the
    updated digest file is the record of that review. Regenerate it with
-   `bash scripts/test-deploy-workflow.sh --print-digests`. The text scan is a
+   `bash scripts/test-deploy-workflow.sh --print-digests`. The digest file also
+   holds a `whole file` line, the sha256 of the exact bytes of `deploy.yml`, so an
+   edit anywhere in the file (a comment, a workflow-level `env:` or `defaults:`,
+   another job) fails until the digests are regenerated; the per-step lines make
+   the failure name the step. The test also fails on its own if the workflow has a
+   top-level `env:` or `defaults:`, `defaults:` or an unreviewed `env:` on the
+   deploy job, a job that calls a reusable workflow, jobs other than `gate`,
+   `verify`, `deploy` and `smoke`, a `needs` on the deploy job other than
+   `[gate, verify]`, or an env key such as `BASH_ENV`, `NODE_*`, `NPM_*`, `LD_*`,
+   `PATH`, `SHELL`, `IFS` or `WRANGLER_*` anywhere; if the digest file repeats or
+   lacks a step id; and if `ci.yml` stops running this test in a job that `CI green`
+   needs. The text scan is a
    second layer: it also rejects indirect expansion (`${!x}`), any redirection
    whose target is not a reviewed literal (`/dev/null`, `"$GITHUB_OUTPUT"`), and
    any `wr()` definition, Wrangler call or `env` use that is not the exact
@@ -75,9 +86,13 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    pending or failed), the job fails with an error naming the reason and
    publishes nothing, because a green run that published nothing would be a
    false state; re-run Deploy once CI has settled. Only the moved branch head is
-   a green skip. The run list is read page by page (100 per page, at most 10
-   pages; more fails the job) and ordered as the gate script orders it: by start
-   time, a run with no start time yet counting as the newest, then by id. The project step and the publish step run
+   a green skip. The run list is read page by page (100 per page). Every page
+   must be well formed (`workflow_runs` an array, `total_count` a number, the
+   same on every page), a failed or unparsable API call fails the job, the runs
+   read must add up to `total_count`, and `total_count` may not exceed 1000
+   (exactly 1000 is read; more fails with an error). The runs are ordered as the
+   gate script orders them: by start time, a run with no start time yet counting
+   as the newest, then by id. The project step and the publish step run
    only when this step said `skip=false`; `scripts/test-deploy-workflow.sh` fails
    if any Cloudflare-writing step comes before it or lacks that condition, and
    runs the step against a stub for each case. The job runs harden-runner in `block` mode with an explicit, unmeasured

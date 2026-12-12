@@ -50,6 +50,23 @@ class Scan:
         s.t, s.n, s.out, s.cmds, s.probs, s.redirs = text, len(text), [], [], [], []
         s.run(0, None)
 
+    def pe(s, i):
+        """Index of the } that closes the parameter expansion starting at i. The text up to
+        it may only be a plain name with an optional operator and plain characters: a
+        command substitution, a backtick, a quote, a backslash or a nested brace inside it
+        is refused (a second command could hide in a default value, and a } inside it
+        would end the scan early). ${!x} is refused as indirect expansion."""
+        j = s.t.find("}", i)
+        if j < 0:
+            s.probs.append("unterminated parameter expansion")
+            return s.n - 1
+        inner = s.t[i + 2:j]
+        if inner.startswith("!"):
+            s.probs.append("indirect expansion")
+        if re.search(r"\$\(|`|['\"\\{]", inner):
+            s.probs.append("command substitution, quote or nested brace inside a parameter expansion")
+        return j
+
     def dq(s, i):
         t, n = s.t, s.n
         while i < n:
@@ -70,10 +87,7 @@ class Scan:
                 s.out.append("$(")
                 i = s.run(i + 2, ")")
             elif t.startswith("${", i):
-                if t.startswith("${!", i):
-                    s.probs.append("indirect expansion")
-                j = t.find("}", i)
-                j = n - 1 if j < 0 else j
+                j = s.pe(i)
                 s.out.append(t[i:j + 1]); i = j + 1
             else:
                 s.out.append(c); i += 1
@@ -150,10 +164,7 @@ class Scan:
                 st.update(keep)
             elif t.startswith("${", i):
                 begin()
-                if t.startswith("${!", i):
-                    s.probs.append("indirect expansion")
-                j = t.find("}", i)
-                j = n - 1 if j < 0 else j
+                j = s.pe(i)
                 out.append(t[i:j + 1]); st["word"] += "Q"; st["in_word"] = True; i = j + 1
             elif c in " \t":
                 finish(False); out.append(c); i += 1
@@ -213,6 +224,66 @@ for l in job:
         cur.append(l)
 bodies = ["\n".join(s) for s in steps]
 
+# STRUCTURE of the whole file: nothing outside the reviewed text of the deploy job may
+# reach its credentialed steps. No top-level env or defaults, no defaults on the deploy
+# job, one reviewed job-level env on it, no job that calls a reusable workflow, only the
+# four known jobs, deploy needs exactly gate and verify, and no environment key that
+# loads code (BASH_ENV, NODE_OPTIONS, LD_PRELOAD, PATH, WRANGLER_* ...) anywhere in the file.
+struct_bad = []
+TOP_OK = {"name", "on", "permissions", "concurrency", "jobs"}
+JOBS_OK = ["gate", "verify", "deploy", "smoke"]
+DEPLOY_ENV_OK = {"CLOUDFLARE_PAGES_PROJECT", "PINNED_WRANGLER", "SITE_DIR"}
+FILE_FORBIDDEN_ENV = re.compile(r"^(BASH_ENV|ENV|NODE_OPTIONS|NODE_PATH|NODE_[A-Z0-9_]*|LD_PRELOAD|LD_LIBRARY_PATH|LD_[A-Z0-9_]*|PATH|SHELL|IFS|NPM_CONFIG_[A-Z0-9_]*|NPM_[A-Z0-9_]*|WRANGLER_[A-Z0-9_]*)$")
+cur_job = None
+job_keys = {}
+jobs_seen = []
+in_jobs = False
+for l in text:
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):", l)
+    if m:
+        in_jobs = m.group(1) == "jobs"
+        if m.group(1) not in TOP_OK:
+            struct_bad.append("top-level key '%s' is not allowed (env and defaults would reach every job)" % m.group(1))
+        continue
+    if in_jobs:
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", l)
+        if m:
+            cur_job = m.group(1)
+            jobs_seen.append(cur_job)
+            job_keys[cur_job] = []
+            continue
+        m = re.match(r"^    ([A-Za-z_-]+):", l)
+        if m and cur_job:
+            job_keys[cur_job].append(m.group(1))
+    m = re.match(r"^\s+([A-Za-z_][A-Za-z0-9_]*):(\s|$)", l)
+    if m and FILE_FORBIDDEN_ENV.match(m.group(1)):
+        struct_bad.append("key %s is not allowed anywhere in the workflow" % m.group(1))
+if jobs_seen != JOBS_OK:
+    struct_bad.append("jobs are %s (want exactly %s)" % (jobs_seen, JOBS_OK))
+for jn, keys in job_keys.items():
+    if "uses" in keys:
+        struct_bad.append("job '%s' calls a reusable workflow (job-level uses)" % jn)
+if "defaults" in job_keys.get("deploy", []):
+    struct_bad.append("the deploy job has a defaults: key")
+if job_keys.get("deploy", []).count("env") != 1:
+    struct_bad.append("the deploy job must have exactly one job-level env block")
+dep_env = set()
+in_env = False
+for l in job:
+    if re.match(r"^    env:\s*$", l):
+        in_env = True
+        continue
+    if in_env:
+        m = re.match(r"^      ([A-Za-z_][A-Za-z0-9_]*):", l)
+        if m:
+            dep_env.add(m.group(1))
+        elif l.strip() and not l.strip().startswith("#"):
+            in_env = False
+if dep_env != DEPLOY_ENV_OK:
+    struct_bad.append("the deploy job env holds %s (want %s)" % (sorted(dep_env), sorted(DEPLOY_ENV_OK)))
+if not any(l.rstrip() == "    needs: [gate, verify]" for l in job):
+    struct_bad.append("the deploy job must have exactly 'needs: [gate, verify]'")
+
 # EXACT PINNING (the primary control). Every part of the deploy job, the job header
 # and each step, is hashed over its exact text (trailing whitespace stripped, and the
 # blank and comment lines that sit between two steps left out) and compared, in order,
@@ -235,7 +306,8 @@ def pin_label(lines):
             return "uses " + m.group(1).split("@")[0]
     return "(unnamed step)"
 first_step = next((k for k, l in enumerate(job) if re.match(r"      - ", l)), len(job))
-pinned = [("job header", hashlib.sha256(pin_text(job[:first_step]).encode()).hexdigest())]
+pinned = [("whole file", hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()),
+          ("job header", hashlib.sha256(pin_text(job[:first_step]).encode()).hexdigest())]
 for st_lines in steps:
     pinned.append((pin_label(st_lines), hashlib.sha256(pin_text(st_lines).encode()).hexdigest()))
 mode = sys.argv[2] if len(sys.argv) > 2 else "scan"
@@ -257,6 +329,10 @@ if mode in ("digest", "all"):
                 want.append((m.group(2), m.group(1)))
     except OSError as e:
         digest_bad.append("deploy-steps: cannot read the reviewed digest file: %s" % e)
+    for what, lst in (("the reviewed digest file", want), ("the workflow", pinned)):
+        names = [x[0] for x in lst]
+        for nm in sorted(set(n for n in names if names.count(n) > 1)):
+            digest_bad.append("deploy-steps: step id '%s' appears more than once in %s" % (nm, what))
     for i in range(max(len(pinned), len(want))):
         have = pinned[i] if i < len(pinned) else None
         rev = want[i] if i < len(want) else None
@@ -298,14 +374,14 @@ ALLOWED_USES = {
 # interpreter, the dot builtin, fails here even when no other rule names it.
 ALLOWED_CMDS = {
     "set", "echo", "printf", "exit", "read", "[", "[[", "if", "then", "else", "fi", "while", "do", "done", "case", "esac",
-    "{", "}", "fail", "wr", "cd", "env", "mktemp", "find", "sort", "sed", "tr", "cut", "wc", "xargs", "sha256sum",
+    "elif", "{", "}", "fail", "wr", "cd", "env", "mktemp", "find", "sort", "sed", "tr", "cut", "wc", "xargs", "sha256sum",
     "gh", "jq", "npm",
 }
 # Where a redirection may write (reviewed literals, exact text).
 ALLOWED_REDIR_TARGETS = {"/dev/null", '"$GITHUB_OUTPUT"'}
 # The one reviewed wr() definition (exact text, one line).
 WR_LINE = 'wr() { (cd "$work" && env -i PATH="$PATH" HOME="$home" CI=true WRANGLER_SEND_METRICS=false CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" "$PINNED_WRANGLER" "$@"); }'
-bad = list(digest_bad)
+bad = list(digest_bad) + struct_bad
 wrangler_lines = 0
 writers = []
 
@@ -810,6 +886,149 @@ if gd "$WF"; then echo "PASS: digest check: $(cat "$W/dout")"; else
     echo "FAIL: digest check on the real workflow: $(cat "$W/dout")"
     fail=1
 fi
+# Review hardening: nothing outside the reviewed text of the deploy job may reach its
+# credentialed steps (workflow-level env or defaults, job-level env or defaults, a job
+# that calls a reusable workflow, another job the deploy job needs). Each case must fail
+# the structure scan (named) AND the digest check.
+both_mut() { # both_mut <label> <expected text> <old> <new>: change the workflow; the scan names <expected>, the digest check fails
+    python3 -I - "$WF" "$W/mut.yml" "$3" "$4" <<'PY'
+import sys
+src, dst, old, new = sys.argv[1:5]
+old, new = old.replace("\\n", "\n"), new.replace("\\n", "\n")
+s = open(src).read()
+assert old in s, "mutation target not found: " + old[:40]
+open(dst, "w").write(s.replace(old, new, 1))
+PY
+    if g "$W/mut.yml"; then
+        echo "FAIL: scan: $1 not detected"
+        fail=1
+    elif grep -qF -- "$2" "$W/out"; then echo "PASS: scan: $1 detected ($2)"; else
+        echo "FAIL: scan: $1 failed, but not for '$2': $(cat "$W/out")"
+        fail=1
+    fi
+    if gd "$W/mut.yml"; then
+        echo "FAIL: digest check: $1 not detected"
+        fail=1
+    else echo "PASS: digest check: $1 detected"; fi
+}
+both_mut "a workflow-level env" "top-level key 'env'" "concurrency:\n  group: deploy" "env:\n  X_VAR: y\n\nconcurrency:\n  group: deploy"
+both_mut "a workflow-level env that loads a file" "key BASH_ENV is not allowed" "concurrency:\n  group: deploy" "env:\n  BASH_ENV: deploy/x\n\nconcurrency:\n  group: deploy"
+both_mut "a workflow-level env holding NODE_OPTIONS" "key NODE_OPTIONS is not allowed" "concurrency:\n  group: deploy" "env:\n  NODE_OPTIONS: --require x\n\nconcurrency:\n  group: deploy"
+both_mut "workflow-level defaults" "top-level key 'defaults'" "concurrency:\n  group: deploy" "defaults:\n  run:\n    shell: bash\n\nconcurrency:\n  group: deploy"
+both_mut "an extra job-level env key on the deploy job" "the deploy job env holds" "      SITE_DIR: \${{ github.workspace }}/site\n" "      SITE_DIR: \${{ github.workspace }}/site\n      EXTRA_VAR: x\n"
+both_mut "a job-level env key that loads code on the deploy job" "key NODE_OPTIONS is not allowed" "      SITE_DIR: \${{ github.workspace }}/site\n" "      SITE_DIR: \${{ github.workspace }}/site\n      NODE_OPTIONS: --require x\n"
+both_mut "a path variable on the deploy job" "key PATH is not allowed" "      SITE_DIR: \${{ github.workspace }}/site\n" "      SITE_DIR: \${{ github.workspace }}/site\n      PATH: /x\n"
+both_mut "defaults on the deploy job" "the deploy job has a defaults: key" "    timeout-minutes: 15\n" "    timeout-minutes: 15\n    defaults:\n      run:\n        shell: bash\n"
+both_mut "a job-level call of a reusable workflow" "calls a reusable workflow" "  verify:\n    name: Verify the CI build\n" "  verify:\n    name: Verify the CI build\n    uses: ./.github/workflows/x.yml\n"
+both_mut "a deploy job that needs another job" "needs: [gate, verify]" "    needs: [gate, verify]\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15" "    needs: [gate, verify, smoke]\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15"
+python3 -I - "$WF" "$W/mut.yml" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+s = s.replace("  deploy:\n", "  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n\n  deploy:\n", 1)
+s = s.replace("    needs: [gate, verify]\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15", "    needs: [gate, verify, extra]\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15", 1)
+open(sys.argv[2], "w").write(s)
+PY
+if g "$W/mut.yml"; then
+    echo "FAIL: scan: a second job that deploy needs not detected"
+    fail=1
+elif grep -qF -- "jobs are" "$W/out"; then echo "PASS: scan: a second job that deploy needs detected (jobs are ...)"; else
+    echo "FAIL: scan: a second job that deploy needs failed, but not as expected: $(cat "$W/out")"
+    fail=1
+fi
+if gd "$W/mut.yml"; then
+    echo "FAIL: digest check: a second job that deploy needs not detected"
+    fail=1
+else echo "PASS: digest check: a second job that deploy needs detected"; fi
+# one changed byte in a comment: the scan has nothing to say, the whole-file digest catches it
+python3 -I - "$WF" "$W/mut.yml" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+assert "# Setup and the credential path" in s
+open(sys.argv[2], "w").write(s.replace("# Setup and the credential path", "# Setup and the credential Path", 1))
+PY
+if gd "$W/mut.yml"; then
+    echo "FAIL: digest check: a changed byte in a comment not detected"
+    fail=1
+elif grep -q "step 'whole file' changed: reviewed digest" "$W/dout"; then echo "PASS: digest check: a changed byte in a comment detected by the whole-file digest"; else
+    echo "FAIL: digest check: comment change detected, but not by the whole-file line: $(cat "$W/dout")"
+    fail=1
+fi
+# the digest file itself: a duplicate or a missing step id fails
+python3 -I - "$STEPS" "$W/steps_dup" "$W/steps_missing" "$W/steps_dupid" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+body = [i for i, l in enumerate(lines) if l and not l.startswith("#")]
+dup = lines[:body[3] + 1] + [lines[body[3]]] + lines[body[3] + 1:]
+open(sys.argv[2], "w").write("\n".join(dup))
+open(sys.argv[3], "w").write("\n".join(l for i, l in enumerate(lines) if i != body[3]))
+a = lines[body[3]].split("  ", 1)[1]
+dupid = list(lines)
+dupid[body[4]] = "0" * 64 + "  " + a
+open(sys.argv[4], "w").write("\n".join(dupid))
+PY
+for variant in dup missing dupid; do
+    if STEPS="$W/steps_$variant" gd "$WF"; then
+        echo "FAIL: digest file with $variant line not detected"
+        fail=1
+    else echo "PASS: digest file with a $variant step line detected ($(head -n1 "$W/dout" | cut -c1-120))"; fi
+done
+grep -q "appears more than once" "$W/dout" && echo "PASS: a repeated step id is named" || {
+    echo "FAIL: repeated step id not named: $(cat "$W/dout")"
+    fail=1
+}
+# The scan reads a parameter expansion as a whole: no command substitution, backtick, quote or
+# nested brace inside it (a second command could hide in a default value).
+negm "$FRESH" before "      - name: x\n        run: |\n          set -euo pipefail\n          echo \"\${x:-\$(. evil)}\"" "inside a parameter expansion"
+negm "$FRESH" before "      - name: x\n        run: |\n          set -euo pipefail\n          echo \${x:-\$(tool a)}" "inside a parameter expansion"
+negm "$FRESH" before "      - name: x\n        run: |\n          set -euo pipefail\n          echo \"\${x:-\`tool\`}\"" "inside a parameter expansion"
+negm "$FRESH" before "      - name: x\n        run: |\n          set -euo pipefail\n          echo \"\${x:-\"a\"}\"" "inside a parameter expansion"
+negm "$FRESH" before "      - name: x\n        run: |\n          set -euo pipefail\n          echo \"\${x:-\${y:-\$(tool)}}\"" "inside a parameter expansion"
+if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          echo "${x:-}" "${#x}" "${x:0:3}" "${x:-plain}"' && g "$W/mut.yml"; then echo "PASS: plain parameter expansions are accepted"; else
+    echo "FAIL: plain parameter expansions rejected: $(cat "$W/out")"
+    fail=1
+fi
+# ci.yml must still run this test in a job that the `CI green` gate needs
+CIWF="${CI_WORKFLOW:-$ROOT/.github/workflows/ci.yml}"
+ci_check() { # ci_check <file>
+    python3 -I - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read().split("\n")
+jobs, cur = {}, None
+for l in text:
+    m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", l)
+    if m:
+        cur = m.group(1)
+        jobs[cur] = []
+    elif cur and (l.startswith("    ") or not l.strip()):
+        jobs[cur].append(l)
+    elif re.match(r"^\S", l):
+        cur = None
+holder = [j for j, body in jobs.items() if any(re.search(r"\bbash scripts/test-deploy-workflow\.sh\s*$", b) for b in body)]
+if len(holder) != 1:
+    print("ci.yml: want exactly one job running scripts/test-deploy-workflow.sh, found %s" % holder); sys.exit(1)
+gate = jobs.get("ci-green", [])
+needs = [re.search(r"needs:\s*\[(.*)\]", b) for b in gate]
+needs = [n.group(1) for n in needs if n]
+if not needs or holder[0] not in [x.strip() for x in needs[0].split(",")]:
+    print("ci.yml: the CI green job does not need '%s'" % holder[0]); sys.exit(1)
+if any(re.search(r"continue-on-error|\|\|\s*true", b) for b in jobs[holder[0]]):
+    print("ci.yml: the job running the deploy guard may not ignore its result"); sys.exit(1)
+print("ok: ci.yml runs the deploy guard in job '%s', which CI green needs" % holder[0])
+PY
+}
+if ci_check "$CIWF" >"$W/cout" 2>&1; then echo "PASS: $(cat "$W/cout")"; else
+    echo "FAIL: $(cat "$W/cout")"
+    fail=1
+fi
+sed 's#bash scripts/test-deploy-workflow.sh#echo skipped#' "$CIWF" >"$W/ci_a.yml"
+sed 's#needs: \[shell, security, build\]#needs: [shell, security]#' "$CIWF" >"$W/ci_b.yml"
+sed 's#bash scripts/test-deploy-workflow.sh#bash scripts/test-deploy-workflow.sh || true#' "$CIWF" >"$W/ci_c.yml"
+for v in a b c; do
+    if ci_check "$W/ci_$v.yml" >"$W/cout" 2>&1; then
+        echo "FAIL: ci.yml variant $v not detected"
+        fail=1
+    else echo "PASS: ci.yml variant $v detected ($(cat "$W/cout"))"; fi
+done
 # the real step: freshness step comes before every write
 if python3 -I - "$WF" <<'PY'
 import sys
@@ -856,6 +1075,7 @@ case "$*" in
     *"/actions/workflows/ci.yml/runs?"*)
         page="$(printf '%s' "$*" | sed -n 's/.*[&?]page=\([0-9][0-9]*\).*/\1/p')"
         page="${page:-1}"
+        if [ -f "$FAKE_RUNS.fail$page" ]; then exit 1; fi
         if [ -f "$FAKE_RUNS.$page" ]; then cat "$FAKE_RUNS.$page"; elif [ "$page" = 1 ]; then cat "$FAKE_RUNS"; elif [ -f "$FAKE_RUNS.rest" ]; then cat "$FAKE_RUNS.rest"; else echo '{"workflow_runs": []}'; fi
         ;;
     *)
@@ -974,25 +1194,107 @@ PY
     fresh pages_old "$SHA" 100 "$W/fb/r"
     want "101 runs over two pages, the gated run is not the newest (fails the job)" 1 ""
     rm -f "$W/fb/r.1" "$W/fb/r.2"
-    # more pages than the bound: every page is full
-    python3 -I - "$SHA" "$W/fb/r" <<'PY'
+    # Every page must be a well-formed answer: .workflow_runs an array and .total_count a number,
+    # and the runs read must add up to total_count. Anything else fails with an error.
+    pg() { # pg <total> <count-per-page>...: pages .1, .2, ... with sequential ids, the last the newest
+        python3 -I - "$SHA" "$W/fb/r" "$@" <<'PY'
 import json, sys
-sha, base = sys.argv[1:3]
-runs = [{"id": i, "event": "push", "head_branch": "main", "head_sha": sha, "run_started_at": "2026-12-12T10:00:00Z", "conclusion": "success"} for i in range(1, 101)]
-json.dump({"total_count": 5000, "workflow_runs": runs}, open(base + ".rest", "w"))
-json.dump({"total_count": 5000, "workflow_runs": runs}, open(base, "w"))
+sha, base, total = sys.argv[1], sys.argv[2], sys.argv[3]
+counts = [int(c) for c in sys.argv[4:]]
+try:
+    tot = int(total)
+except ValueError:
+    tot = total
+n = 0
+for page, c in enumerate(counts, 1):
+    runs = []
+    for _ in range(c):
+        n += 1
+        runs.append({"id": n, "event": "push", "head_branch": "main", "head_sha": sha, "run_started_at": "2026-12-12T%02d:%02d:00Z" % (n // 60 % 24, n % 60), "conclusion": "success"})
+    json.dump({"total_count": tot, "workflow_runs": runs}, open("%s.%d" % (base, page), "w"))
+json.dump({"total_count": tot, "workflow_runs": []}, open(base, "w"))
 PY
-    fresh toomany "$SHA" 100 "$W/fb/r"
-    want "more pages than the bound of 10 (fails the job)" 1 ""
-    if grep -q 'page=11' "$W/fb/log"; then
-        echo "FAIL: freshness: page 11 was requested"
+    }
+    clear_pages() { rm -f "$W"/fb/r.[0-9]* "$W"/fb/r.rest "$W"/fb/r.fail*; }
+    clear_pages
+    # exactly 1000 runs over ten full pages is accepted (the newest id, 1000, is the gated run)
+    pg 1000 100 100 100 100 100 100 100 100 100 100
+    fresh exact1000 "$SHA" 1000 "$W/fb/r"
+    want "exactly 1000 runs over 10 pages, the gated run is the newest" 0 "false "
+    if [ "$(grep -c 'page=' "$W/fb/log")" = 10 ]; then echo "PASS: freshness: 10 run-list requests for 1000 runs"; else
+        echo "FAIL: freshness: wrong number of run-list requests: $(grep -c 'page=' "$W/fb/log")"
         fail=1
-    else echo "PASS: freshness: reading stops at page 10 ($(grep -c 'page=' "$W/fb/log") run-list requests)"; fi
-    grep -q 'beyond\|more than 10 pages' "$W/fb/out" && echo "PASS: freshness: the bound error names the reason" || {
+    fi
+    # more than 1000 runs fails with a clear error, without reading page 11
+    clear_pages
+    pg 1001 100 100 100 100 100 100 100 100 100 100
+    fresh over1000 "$SHA" 1000 "$W/fb/r"
+    want "1001 runs on the commit (fails the job)" 1 ""
+    grep -q 'more than 1000' "$W/fb/out" && echo "PASS: freshness: the 1001-run error names the bound" || {
         echo "FAIL: freshness: bound error unclear: $(cat "$W/fb/out")"
         fail=1
     }
-    rm -f "$W/fb/r.rest"
+    if grep -q 'page=11' "$W/fb/log"; then
+        echo "FAIL: freshness: page 11 was requested"
+        fail=1
+    else echo "PASS: freshness: page 11 is never requested"; fi
+    # page 1 full, total 101, page 2 an empty object: the step must not pass
+    clear_pages
+    pg 101 100
+    printf '{}\n' >"$W/fb/r.2"
+    fresh page2_empty_object "$SHA" 100 "$W/fb/r"
+    want "page 2 is an empty object (fails the job)" 1 ""
+    printf '{"total_count": 101}\n' >"$W/fb/r.2"
+    fresh page2_no_runs "$SHA" 100 "$W/fb/r"
+    want "page 2 has no workflow_runs (fails the job)" 1 ""
+    printf '{"total_count": 101, "workflow_runs": {"id": 101}}\n' >"$W/fb/r.2"
+    fresh page2_object_runs "$SHA" 100 "$W/fb/r"
+    want "page 2 workflow_runs is not an array (fails the job)" 1 ""
+    printf '{"total_count": "101", "workflow_runs": []}\n' >"$W/fb/r.2"
+    fresh page2_string_total "$SHA" 100 "$W/fb/r"
+    want "page 2 total_count is not a number (fails the job)" 1 ""
+    printf 'not json\n' >"$W/fb/r.2"
+    fresh page2_not_json "$SHA" 100 "$W/fb/r"
+    want "page 2 is not JSON (fails the job)" 1 ""
+    clear_pages
+    pg 101 100 1
+    fresh pages_ok "$SHA" 101 "$W/fb/r"
+    want "101 runs, 100 then 1: counts add up" 0 "false "
+    clear_pages
+    pg 101 100 2
+    fresh page2_wrong_count "$SHA" 102 "$W/fb/r"
+    want "page 2 holds more runs than total_count allows (fails the job)" 1 ""
+    clear_pages
+    pg 102 100 1
+    fresh page2_short "$SHA" 101 "$W/fb/r"
+    want "the runs read are fewer than total_count (fails the job)" 1 ""
+    grep -q 'total_count' "$W/fb/out" && echo "PASS: freshness: the count mismatch error names total_count" || {
+        echo "FAIL: freshness: count mismatch error unclear: $(cat "$W/fb/out")"
+        fail=1
+    }
+    clear_pages
+    pg x 5
+    fresh bad_total "$SHA" 5 "$W/fb/r"
+    want "a non-numeric total_count on page 1 (fails the job)" 1 ""
+    clear_pages
+    pg 5 5
+    printf '{"total_count": 5, "workflow_runs": null}\n' >"$W/fb/r.1"
+    fresh null_runs "$SHA" 5 "$W/fb/r"
+    want "workflow_runs null on page 1 (fails the job)" 1 ""
+    clear_pages
+    pg 101 100 1
+    python3 -I - "$W/fb/r.2" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["total_count"] = 102; json.dump(d, open(sys.argv[1], "w"))
+PY
+    fresh total_changes "$SHA" 101 "$W/fb/r"
+    want "total_count changes between pages (fails the job)" 1 ""
+    clear_pages
+    pg 101 100 1
+    : >"$W/fb/r.fail2"
+    fresh api_call_fails "$SHA" 101 "$W/fb/r"
+    want "the API call exits non-zero on page 2 (fails the job)" 1 ""
+    clear_pages
     runs 1 "100|$T1|success" >"$W/fb/r"
     fresh badid "$SHA" "x1" "$W/fb/r"
     want "no valid run id from the gate" 1 ""
