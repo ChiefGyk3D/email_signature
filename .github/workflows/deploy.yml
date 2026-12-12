@@ -104,6 +104,7 @@ jobs:
             /scripts/people.txt
             /scripts/allowed-hosts.txt
             /scripts/allowed-links.txt
+            /scripts/allowed-images.txt
             /*signature.html
           sparse-checkout-cone-mode: false
 
@@ -230,12 +231,13 @@ jobs:
           }
           [[ "$WANT_DIGEST" =~ ^[0-9a-f]{64}$ ]] || fail "the verify job gave no valid digest"
           [ -n "$WANT_FILES" ] || fail "the verify job gave no file list"
-          # Exactly: index.html, copy.js, _headers and one <slug>/index.html per
-          # person (at least one), each once.
-          idx=0 cjs=0 hdr=0 people=0
+          # Exactly: index.html, 404.html, copy.js, _headers and one
+          # <slug>/index.html per person (at least one), each once.
+          idx=0 nf=0 cjs=0 hdr=0 people=0
           while IFS= read -r f; do
             case "$f" in
               index[.]html) idx=$((idx + 1)) ;;
+              404[.]html) nf=$((nf + 1)) ;;
               copy[.]js) cjs=$((cjs + 1)) ;;
               _headers) hdr=$((hdr + 1)) ;;
               *)
@@ -244,7 +246,7 @@ jobs:
                 ;;
             esac
           done <<<"$WANT_FILES"
-          [ "$idx$cjs$hdr" = 111 ] || fail "the file list must hold index.html, copy.js and _headers once each"
+          [ "$idx$nf$cjs$hdr" = 1111 ] || fail "the file list must hold index.html, 404.html, copy.js and _headers once each"
           [ "$people" -ge 1 ] || fail "the file list holds no person page"
           [ "$(printf '%s\n' "$WANT_FILES" | LC_ALL=C sort -u | wc -l)" = "$(printf '%s\n' "$WANT_FILES" | wc -l)" ] || fail "the file list repeats an entry"
           # A plain directory holding exactly those files and their directories,
@@ -310,12 +312,127 @@ jobs:
           fi
           echo "Cloudflare credentials present (values not shown)."
 
+      # Before the first Cloudflare write (creating the project, then publishing),
+      # with the job's own GITHUB_TOKEN (contents: read and actions: read) and no
+      # repository file. When the default branch moved past the commit this run
+      # started for, it skips with a notice and succeeds (the newer push run
+      # deploys). When the newest push run of ci.yml on this commit is not the run
+      # the gate chose (pushed again) or is not a success now (a later re-run is
+      # pending or failed), it fails with an error and publishes nothing. Both
+      # later Cloudflare steps run only when this step says skip=false. Every field read from the
+      # API has a default, so a missing one reads as "-" and never as empty.
+      - name: Skip when the branch moved or CI changed
+        id: fresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ needs.gate.outputs.ci-run-id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/$DEFAULT_BRANCH" --jq .sha)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error title=Deploy::could not read the head of $DEFAULT_BRANCH"
+            exit 1
+          }
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice title=Deploy skipped::$DEFAULT_BRANCH is at ${head:0:12} and this run was started for ${GITHUB_SHA:0:12}; the newer push run deploys, nothing is published here."
+            echo "skip=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]] || {
+            echo "::error title=Deploy::no CI run id from the gate job"
+            exit 1
+          }
+          # The newest push run of ci.yml on this commit and branch, whatever it is
+          # now: pending, failed or passed. Every page is read (100 per page) and
+          # must be well formed: .workflow_runs an array and .total_count a number,
+          # the same on every page. The runs read must add up to total_count, and
+          # total_count may not exceed 1000 (10 pages). Anything else fails with an
+          # error, as does a failed API call or an unparsable answer. The runs are
+          # then ordered as the gate script orders them: by start time, a run with
+          # no start time yet counting as the newest (the same sentinel as
+          # scripts/wait-for-ci-green.sh), then by numeric id. One tab-separated
+          # line per run keeps every value non-empty.
+          tab="$(printf '\t')"
+          lines=""
+          page=1
+          seen=0
+          total=-1
+          more=1
+          while [ "$more" = 1 ]; do
+            if [ "$page" -gt 10 ]; then
+              echo "::error title=Deploy::more than 10 pages of ci.yml runs on this commit; not publishing."
+              exit 1
+            fi
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=$DEFAULT_BRANCH&per_page=100&page=$page")" || {
+              echo "::error title=Deploy::could not read page $page of the ci.yml run list"
+              exit 1
+            }
+            shape="$(printf '%s' "$runs" | jq -r 'if (type == "object") and ((.workflow_runs | type) == "array") and ((.total_count | type) == "number") and (.total_count >= 0) and (.total_count == (.total_count | floor)) then "\(.total_count | floor) \(.workflow_runs | length)" else "bad" end')" || {
+              echo "::error title=Deploy::page $page of the ci.yml run list is not valid JSON"
+              exit 1
+            }
+            [[ "$shape" =~ ^[0-9]+\ [0-9]+$ ]] || {
+              echo "::error title=Deploy::page $page of the ci.yml run list has no workflow_runs array or no numeric total_count"
+              exit 1
+            }
+            read -r page_total page_count <<<"$shape"
+            if [ "$total" = -1 ]; then
+              total="$page_total"
+              if [ "$total" -gt 1000 ]; then
+                echo "::error title=Deploy::more than 1000 ci.yml runs ($total) on this commit; not publishing."
+                exit 1
+              fi
+            elif [ "$page_total" != "$total" ]; then
+              echo "::error title=Deploy::total_count changed from $total to $page_total between pages of the ci.yml run list"
+              exit 1
+            fi
+            got="$(printf '%s' "$runs" | jq -r --arg s "$GITHUB_SHA" --arg b "$DEFAULT_BRANCH" '.workflow_runs[] | select(.event == "push" and .head_branch == $b and .head_sha == $s) | [(.run_started_at // "9999-12-31T23:59:59Z"), ((.id // 0) | tostring), (.conclusion // "-")] | @tsv')" || {
+              echo "::error title=Deploy::could not read the runs on page $page of the ci.yml run list"
+              exit 1
+            }
+            lines="$lines$got"$'\n'
+            seen=$((seen + page_count))
+            if [ "$seen" -ge "$total" ]; then
+              more=0
+            elif [ "$page_count" = 0 ]; then
+              echo "::error title=Deploy::page $page of the ci.yml run list is empty but only $seen of $total runs were read; not publishing."
+              exit 1
+            else
+              page=$((page + 1))
+            fi
+          done
+          if [ "$seen" != "$total" ]; then
+            echo "::error title=Deploy::read $seen ci.yml runs but total_count is $total; not publishing."
+            exit 1
+          fi
+          lines="$(printf '%s' "$lines" | sed '/^$/d')"
+          newest_id="-"
+          newest_conclusion="-"
+          if [ -n "$lines" ]; then
+            newest="$(printf '%s\n' "$lines" | LC_ALL=C sort -t "$tab" -k1,1 -k2,2n | sed -n '$p')"
+            IFS="$tab" read -r _ newest_id newest_conclusion <<<"$newest"
+          fi
+          # Anything but "the gated run is the newest and passed" fails the job: a
+          # green run that published nothing would be a false state. Re-run Deploy
+          # once CI has settled.
+          if [ "$newest_id" != "$CI_RUN_ID" ]; then
+            echo "::error title=Deploy::the newest push run of ci.yml on this commit is ${newest_id} (${newest_conclusion}), not run ${CI_RUN_ID} the gate passed; not publishing. Re-run Deploy once CI has settled."
+            exit 1
+          fi
+          if [ "$newest_conclusion" != success ]; then
+            echo "::error title=Deploy::CI run $CI_RUN_ID is now '${newest_conclusion}' (it was success when the gate passed); not publishing."
+            exit 1
+          fi
+          echo "skip=false" >>"$GITHUB_OUTPUT"
+
       # Account > Cloudflare Pages > Edit includes creating a project. Only the
       # pinned Wrangler runs here. Idempotent without guessing an error text:
       # list the projects (`pages project list --json` prints one object per
       # project with a "Project Name" key) and create the project only when it is
       # not listed. A failed list or an unparsable answer stops the job.
       - name: Ensure the Pages project exists
+        if: steps.fresh.outputs.skip != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
@@ -343,40 +460,6 @@ jobs:
               exit 1
               ;;
           esac
-
-      # Right before publishing, with the job's own GITHUB_TOKEN (contents: read
-      # and actions: read) and no repository file: if the default branch moved
-      # past the commit this run started for, a newer push run deploys, so this
-      # one skips with a notice and succeeds; if the CI run the gate chose is no
-      # longer a success (a later re-run failed), stop and fail.
-      - name: Skip when the branch moved, re-read the CI result
-        id: fresh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CI_RUN_ID: ${{ needs.gate.outputs.ci-run-id }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/$DEFAULT_BRANCH" --jq .sha)"
-          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || {
-            echo "::error title=Deploy::could not read the head of $DEFAULT_BRANCH"
-            exit 1
-          }
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            echo "::notice title=Deploy skipped::$DEFAULT_BRANCH is at ${head:0:12} and this run was started for ${GITHUB_SHA:0:12}; the newer push run deploys, nothing is published here."
-            echo "skip=true" >>"$GITHUB_OUTPUT"
-            exit 0
-          fi
-          [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]] || {
-            echo "::error title=Deploy::no CI run id from the gate job"
-            exit 1
-          }
-          ci="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID" --jq '"\(.conclusion) \(.head_sha)"')"
-          if [ "$ci" != "success $GITHUB_SHA" ]; then
-            echo "::error title=Deploy::CI run $CI_RUN_ID is now '${ci%% *}' for this commit (it was success when the gate passed); not publishing."
-            exit 1
-          fi
-          echo "skip=false" >>"$GITHUB_OUTPUT"
 
       - name: Publish with Wrangler
         id: publish

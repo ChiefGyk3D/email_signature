@@ -52,8 +52,13 @@ class H(BaseHTTPRequestHandler):
             if mode == "js_diff": js = js[:-1] + b"X"
             return self.out(200, "text/javascript", js, True)
         if mode == "soft200": return self.out(200, "text/html", b"<p>soft</p>", True)
-        # the unknown-path 404: plant a headerless, wrong-CSP or duplicate-CSP one
-        self.out(404, "text/plain", b"not found", mode not in ("nf_nonosniff", "nf_noheaders"),
+        # the unknown-path 404 serves the artifact's 404.html; plant a headerless,
+        # wrong-CSP, duplicate-CSP or wrong-body one
+        nfbody = (dist / "404.html").read_bytes()
+        if mode == "nf_otherbody": nfbody = b"not found"
+        if mode == "nf_indexbody": nfbody = (dist / "index.html").read_bytes()
+        if mode == "nf_stale": nfbody = nfbody + b" "
+        self.out(404, "text/html; charset=utf-8", nfbody, mode not in ("nf_nonosniff", "nf_noheaders"),
                  mode == "nf_dupcsp", mode != "nf_noheaders" and mode != "nf_nocsp", "default-src *" if mode == "nf_wrongcsp" else csp)
     def out(self, code, ct, body, nosniff, dup=False, csp_on=True, csp_value=csp):
         self.send_response(code)
@@ -139,6 +144,9 @@ expect_fail nf_nocsp "404 without a Content-Security-Policy header"
 expect_fail nf_nonosniff "404 without X-Content-Type-Options: nosniff"
 expect_fail nf_wrongcsp "404 with a different Content-Security-Policy"
 expect_fail nf_dupcsp "404 with two Content-Security-Policy headers"
+expect_fail nf_otherbody "404 whose body is not the artifact's 404.html"
+expect_fail nf_indexbody "404 whose body is the landing page"
+expect_fail nf_stale "404 body one byte different from the artifact's 404.html"
 # the artifact directory is required, and must itself be the exact file set
 rc=0
 env -u SMOKE_ARTIFACT_DIR bash "$ROOT/scripts/smoke-site.sh" "$BASE" >/dev/null 2>&1 || rc=$?
@@ -166,6 +174,16 @@ if env -u SMOKE_ARTIFACT_DIR bash "$ROOT/scripts/smoke-site.sh" "$BASE" "$W/dist
     echo "FAIL: second-argument artifact"
     fail=1
 fi
+# an artifact without 404.html is not the expected file set
+cp -a "$W/dist" "$W/dist4"
+rm -f "$W/dist4/404.html"
+rc=0
+env -u SMOKE_ARTIFACT_DIR bash "$ROOT/scripts/smoke-site.sh" "$BASE" "$W/dist4" >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] && echo "PASS: artifact without 404.html exits 2" || {
+    echo "FAIL: artifact without 404.html exit=$rc"
+    fail=1
+}
+rm -rf -- "$W/dist4"
 # a stale artifact (different bytes than what is live) fails
 cp -a "$W/dist" "$W/dist3"
 printf '\n' >>"$W/dist3/copy.js"

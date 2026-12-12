@@ -101,6 +101,35 @@ expect_fail "missing copy.js"
 rebuild
 expect_pass "restored after missing copy.js"
 
+# The 404 page: plain, no script, no signature region, links back to the landing page.
+rm -f "$DIST/404.html"
+expect_fail "missing 404.html"
+rebuild
+expect_pass "restored after missing 404.html"
+F404="$DIST/404.html"
+for m in \
+    's#</main>#</main><script src="/copy.js" defer></script>#' \
+    's#</main>#</main><script>alert(1)</script>#' \
+    's#</main>#<script src="https://evil.example/x.js"></script></main>#' \
+    's#<main>#<main><div id="signature-desktop"></div><!--/signature-desktop-->#' \
+    's#<main>#<main><p id="signature-mobile">x</p>#' \
+    's#<main>#<main><button type="button" data-copy-target="signature-desktop">x</button>#' \
+    's#<main>#<main><a onclick="x()" href="/">x</a>#' \
+    's#<main>#<main><a href="https://evil.example/">x</a>#' \
+    's#<main>#<main><a href="javascript:alert(1)">x</a>#' \
+    's#<main>#<main><img src="https://evil.example/x.png" alt="x">#' \
+    's#href="/"#href="/elsewhere/"#' \
+    's#</main>#</main><p>#'; do
+    sed -i "$m" "$F404"
+    expect_fail "404.html changed by sed $m"
+    rebuild
+    expect_pass "restored after 404.html sed"
+done
+if grep -q '<script' "$F404"; then
+    echo "FAIL: built 404.html holds a script"
+    fail=1
+else echo "PASS: built 404.html holds no script"; fi
+
 # the allowlist also runs over the signature regions of the BUILT pages
 python3 -I - "$DIST/chiefgyk3d/index.html" <<'PY'
 import sys
@@ -180,7 +209,7 @@ expect_pass "restored after symlink"
 S="$W/src"
 mkdir -p "$S/scripts"
 cp "$ROOT"/*.html "$S/"
-cp "$ROOT/scripts/"*.sh "$ROOT/scripts/people.txt" "$ROOT/scripts/allowed-hosts.txt" "$ROOT/scripts/allowed-links.txt" "$S/scripts/"
+cp "$ROOT/scripts/"*.sh "$ROOT/scripts/people.txt" "$ROOT/scripts/allowed-hosts.txt" "$ROOT/scripts/allowed-links.txt" "$ROOT/scripts/allowed-images.txt" "$S/scripts/"
 sdist="$W/sdist"
 run_src() { DIST="$sdist" bash "$S/scripts/check-site.sh" >"$W/out" 2>&1; }
 printf '<script>alert(1)</script>\n' >>"$S/mobile_signature.html"
@@ -289,8 +318,7 @@ for el in '<a href="https://github.com/attacker/repo">x</a>' '<a href="https://g
     else echo "PASS: planted link $el detected ($(grep -m1 FAIL "$W/out"))"; fi
 done
 for el in '<a href="https://github.com/chiefgyk3d/some-repo">x</a>' '<a href="https://github.com/chiefgyk3d?tab=repositories">x</a>' \
-    '<a href="https://github.com/chiefgyk3d#readme">x</a>' '<a href="https://links.chiefgyk3d.com/socials">x</a>' \
-    '<img src="https://github.com/attacker/x.png" alt="x" width="1" height="1">'; do
+    '<a href="https://github.com/chiefgyk3d#readme">x</a>' '<a href="https://links.chiefgyk3d.com/socials">x</a>'; do
     reset_src
     printf '%s\n' "$el" >>"$S/mobile_signature.html"
     if run_src; then echo "PASS: $el accepted"; else
@@ -328,6 +356,97 @@ if run_src; then
     fail=1
 else echo "PASS: missing allowed-links.txt detected ($(grep -m1 FAIL "$W/out"))"; fi
 cp "$ROOT/scripts/allowed-links.txt" "$S/scripts/allowed-links.txt"
+
+# Image prefixes (scripts/allowed-images.txt): an <img src> or a CSS url() must
+# start with a listed prefix, on the same boundary rule as the link list. The
+# host list alone would allow any path on an allowed host.
+RAW=https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/discord.png
+ICO=https://img.icons8.com/color/24/000000/tiktok.png
+for el in '<img src="https://raw.githubusercontent.com/attacker/repo/main/x.png" alt="x" width="1" height="1">' \
+    '<img src="https://github.com/attacker/x.png" alt="x" width="1" height="1">' \
+    '<img src="https://img.icons8.com/color/24/other.png" alt="x" width="1" height="1">' \
+    '<img src="https://img.icons8.com/" alt="x" width="1" height="1">' \
+    "<img src=\"$RAW?v=2\" alt=\"x\" width=\"1\" height=\"1\">" "<img src=\"$RAW#x\" alt=\"x\" width=\"1\" height=\"1\">" \
+    "<img src=\"$RAW/x\" alt=\"x\" width=\"1\" height=\"1\">" "<p style=\"background:url($RAW?v=2)\">x</p>" \
+    "<img src=\"${RAW}X\" alt=\"x\" width=\"1\" height=\"1\">" "<img src=\"${RAW}.evil\" alt=\"x\" width=\"1\" height=\"1\">" \
+    "<img src=\"${ICO%.png}\" alt=\"x\" width=\"1\" height=\"1\">" \
+    '<img src="https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/../../../../attacker/x.png" alt="x" width="1" height="1">' \
+    '<p style="background:url(https://raw.githubusercontent.com/attacker/x.png)">x</p>' \
+    '<style>p{background:url(https://img.icons8.com/color/24/other.png)}</style>' \
+    '<style>p{background:url("https://github.com/attacker/x.png")}</style>' \
+    "<p style=\"background:url(${RAW}X)\">x</p>"; do
+    reset_src
+    printf '%s\n' "$el" >>"$S/mobile_signature.html"
+    if run_src; then
+        echo "FAIL: planted image $el not detected"
+        fail=1
+    else echo "PASS: planted image $el detected ($(grep -m1 FAIL "$W/out"))"; fi
+done
+for el in "<img src=\"$RAW\" alt=\"x\" width=\"1\" height=\"1\">" "<img src=\"$ICO\" alt=\"x\" width=\"1\" height=\"1\">" \
+    "<p style=\"background:url($RAW)\">x</p>" \
+    "<style>p{background:url('$ICO')}</style>"; do
+    reset_src
+    printf '%s\n' "$el" >>"$S/mobile_signature.html"
+    if run_src; then echo "PASS: listed image $el accepted"; else
+        echo "FAIL: listed image $el rejected"
+        cat "$W/out"
+        fail=1
+    fi
+done
+reset_src
+# a prefix added to the reviewed list is accepted; the list is the only authority
+printf '<img src="https://img.icons8.com/color/24/other.png" alt="x" width="1" height="1">\n' >>"$S/mobile_signature.html"
+echo "https://img.icons8.com/color/24/other.png" >>"$S/scripts/allowed-images.txt"
+if run_src; then echo "PASS: a prefix added to allowed-images.txt is accepted"; else
+    echo "FAIL: listed image prefix rejected"
+    cat "$W/out"
+    fail=1
+fi
+reset_src
+# a host alone, without an image entry, does not approve the image
+printf '<img src="https://attacker.example/p.png" alt="x" width="1" height="1">\n' >>"$S/mobile_signature.html"
+echo attacker.example >>"$S/scripts/allowed-hosts.txt"
+if run_src; then
+    echo "FAIL: a host added without an image prefix was accepted"
+    fail=1
+else echo "PASS: a listed host without an image prefix is refused ($(grep -m1 FAIL "$W/out"))"; fi
+cp "$ROOT/scripts/allowed-hosts.txt" "$S/scripts/allowed-hosts.txt"
+reset_src
+for bad_list in "http://img.icons8.com/color/24/x.png" "https://attacker.example/x.png" "img.icons8.com/x.png" "https://img.icons8.com/color/24/x y.png" "https://img.icons8.com/a/../x.png" "https://img.icons8.com/a%2fb.png"; do
+    cp "$ROOT/scripts/allowed-images.txt" "$S/scripts/allowed-images.txt"
+    echo "$bad_list" >>"$S/scripts/allowed-images.txt"
+    if run_src; then
+        echo "FAIL: allowed-images.txt entry '$bad_list' not rejected"
+        fail=1
+    else echo "PASS: allowed-images.txt entry '$bad_list' rejected ($(grep -m1 FAIL "$W/out"))"; fi
+done
+: >"$S/scripts/allowed-images.txt"
+if run_src; then
+    echo "FAIL: empty allowed-images.txt not detected"
+    fail=1
+else echo "PASS: empty allowed-images.txt detected ($(grep -m1 FAIL "$W/out"))"; fi
+rm -f "$S/scripts/allowed-images.txt"
+if run_src; then
+    echo "FAIL: missing allowed-images.txt not detected"
+    fail=1
+else echo "PASS: missing allowed-images.txt detected ($(grep -m1 FAIL "$W/out"))"; fi
+cp "$ROOT/scripts/allowed-images.txt" "$S/scripts/allowed-images.txt"
+# the shipped list holds exact https URLs only (no trailing slash, no wildcard)
+if python3 -I - "$ROOT/scripts/allowed-images.txt" <<'PY'
+import re, sys
+n = 0
+for l in open(sys.argv[1]).read().splitlines():
+    l = l.strip()
+    if l and not l.startswith("#"):
+        n += 1
+        if not re.fullmatch(r"https://[a-z0-9.-]+/[A-Za-z0-9._/-]+\.png", l):
+            sys.exit("not an exact image URL: " + l)
+sys.exit(0 if n >= 30 else "only %d entries" % n)
+PY
+then echo "PASS: allowed-images.txt holds exact image URLs"; else
+    echo "FAIL: allowed-images.txt entries are not exact image URLs"
+    fail=1
+fi
 
 # Element and attribute allowlist for source signatures.
 for el in '<meta http-equiv="refresh" content="0;url=https://attacker.example/">' '<base href="https://attacker.example/">' \

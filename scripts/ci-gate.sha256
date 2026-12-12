@@ -1,0 +1,11 @@
+# Reviewed digests of the parts of .github/workflows/ci.yml that keep the deploy guard from
+# being skipped: the build job header, the step that runs scripts/test-deploy-workflow.sh, and
+# the whole `CI green` job. One line per part, "sha256  part", each the sha256 of the part's
+# exact text with trailing whitespace stripped. scripts/test-deploy-workflow.sh fails when
+# one of them changes without this file being updated in the same change. Updating this file
+# is the reviewed act: a change to either pinned part needs a security review of the diff
+# first (docs/ci.md). Regenerate with
+#   bash scripts/test-deploy-workflow.sh --print-ci-digests
+9651ec9e3fafd65d417a57ec4ac66f2dbd92b31e9706002dfcc7d17d001857c6  build job header
+44f2f7635aa004f8fdc8f1251c192592e2d74f9994b7d082f6bfbf2ff07b7d69  guard step
+e29176b9e5dfa5de747b1ca2fdc677216641f4311e4988de1904aee91d49c2d2  CI green job

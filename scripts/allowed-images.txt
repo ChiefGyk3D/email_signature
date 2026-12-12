@@ -1,0 +1,45 @@
+# URL prefixes the <img src> images and CSS url() values in the signature sources
+# may use. One per line. This file is the ONLY authority for images (allowed-hosts.txt
+# only names which hosts may appear): check-site.sh never adds a URL it finds in a
+# source file, so a source edit cannot approve its own image. Review every addition.
+#
+# Unlike allowed-links.txt (prefixes), an image URL must EQUAL an entry exactly: no
+# query string, fragment or extra path. Entries must be https and name a host listed
+# in allowed-hosts.txt; a URL may not hold a backslash, a "." or ".." segment or an
+# encoded dot, slash or backslash, and browser normalization may not change it.
+# Seeded 2026-12-12 from the distinct img src and CSS url() values of the four
+# signature source files (the sources hold no CSS url()); nothing else added.
+https://cdn.masto.host/socialchiefgyk3dcom/accounts/avatars/109/268/597/379/110/484/original/2a1dbefce11b4c4d.png
+https://img.icons8.com/color/20/000000/discord-logo.png
+https://img.icons8.com/color/20/000000/tiktok.png
+https://img.icons8.com/color/20/000000/twitch.png
+https://img.icons8.com/color/20/000000/youtube-play.png
+https://img.icons8.com/color/20/matrix-logo.png
+https://img.icons8.com/color/24/000000/discord-logo.png
+https://img.icons8.com/color/24/000000/tiktok.png
+https://img.icons8.com/color/24/000000/twitch.png
+https://img.icons8.com/color/24/000000/youtube-play.png
+https://img.icons8.com/color/24/matrix-logo.png
+https://img.icons8.com/external-tal-revivo-color-tal-revivo/20/external-mastodon-is-an-online-self-hosted-social-media-and-social-networking-service-logo-color-tal-revivo.png
+https://img.icons8.com/external-tal-revivo-color-tal-revivo/24/external-mastodon-is-an-online-self-hosted-social-media-and-social-networking-service-logo-color-tal-revivo.png
+https://img.icons8.com/fluency/20/bluesky.png
+https://img.icons8.com/fluency/24/bluesky.png
+https://img.icons8.com/material-outlined/20/000000/github.png
+https://img.icons8.com/material-outlined/24/000000/github.png
+https://img.icons8.com/pulsar-line/20/threads.png
+https://img.icons8.com/pulsar-line/24/threads.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/assets/renegade-tux-160.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/bluesky.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/discord.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/github.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/instagram.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/kick.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/mastodon.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/matrix.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/threads.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/tiktok.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/twitch.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/youtube.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/instagram.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/kick.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/pixelfed.png

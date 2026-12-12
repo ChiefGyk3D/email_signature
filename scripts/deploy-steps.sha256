@@ -1,0 +1,23 @@
+# Reviewed digests of the credentialed deploy job in .github/workflows/deploy.yml:
+# one line per part, "sha256  step name", in workflow order (the first line is the job
+# header). Each digest is the sha256 of the part's exact text, trailing whitespace
+# stripped. scripts/test-deploy-workflow.sh fails when a step is added, removed,
+# reordered or changed without this file being updated in the same change.
+# Updating this file is the reviewed act: a change to the deploy job needs a
+# security review of the workflow diff first (docs/deploy.md). Regenerate with
+#   bash scripts/test-deploy-workflow.sh --print-digests
+# The first line, 'whole file', is the sha256 of the exact bytes of .github/workflows/deploy.yml: any edit anywhere in the file (a comment included) fails until this file is regenerated.
+8bcc2009a76d3ea2cf7ce775c4505d621b2aee72922dc93a2029a77f67043c1a  whole file
+14b6517873fa3d7573af35062d8f09ff70f6fc7e7ffe1e345446577db316ae57  job header
+cbe192ce310e86957ad179918d423aa3d22549ae4182b5716a15aa28d7897d16  uses step-security/harden-runner
+1f1e6c3dc96a2106bb21849295341c6e4f9f5ff3cc36ddc589f64f2d8e0165ed  Check out the Wrangler lockfile only
+b360323f8f49a320a12eae5277406066b9fcf380e397bb7e7571da2a0964a8b9  Set up Node.js (Wrangler needs 22 or newer)
+6f6ebfd9f52569add880d1903e2e66feaee8d29ebfec942b4cddf259b83516de  Install Wrangler (lockfile, no install scripts)
+d725877d644227ed5ab00d75492d61700007b3043f2faafb703f03cadfca08bc  Download the verified build
+f8e75ead45701c4a6ee0a7794ae599f094cb5c2f6a32435722dd150166e7d351  Check the download against the verify job
+818138c9410fd09ec037b10fff54812e6ef87ab18af9209fd18ac6e737c8e165  Require the Doppler variables
+1992bb3983eb8f8f255d98288e18b60684483dcbb9ea162adc13302eab1950e8  Fetch Cloudflare credentials from Doppler
+2435274004e488edf177920b158c925e5fc1f6432b53b2815cbdd4970a257634  Require Cloudflare credentials
+940a761b31d485d7957ade91299eee3b35174a51dfc5d5e6dec1fe736b241c3c  Skip when the branch moved or CI changed
+f10f3a8aa10aad211dd66712c547862fb7c041a71fe4218a73fc912aec75a1e7  Ensure the Pages project exists
+0d57e315862e554c5d384974903387aae84dd3db47e24455ebd9a6ffc6121a60  Publish with Wrangler

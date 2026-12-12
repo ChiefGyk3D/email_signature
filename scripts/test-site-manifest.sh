@@ -26,7 +26,7 @@ bad() { if vf; then
 else echo "PASS: $1 detected ($(grep -m1 '^FAIL' "$W/out"))"; fi; }
 
 # the list is derived from people.txt
-want="$(printf '%s\n' _headers chiefgyk3d/index.html copy.js index.html jxstdev/index.html | LC_ALL=C sort)"
+want="$(printf '%s\n' 404.html _headers chiefgyk3d/index.html copy.js index.html jxstdev/index.html | LC_ALL=C sort)"
 got="$(bash "$ROOT/scripts/site-manifest.sh" list | LC_ALL=C sort)"
 if [ "$got" = "$want" ]; then echo "PASS: list is derived from people.txt"; else
     echo "FAIL: list: $got"
@@ -69,6 +69,17 @@ bad "extra file in a person dir"
 fresh
 rm "$W/d/_headers"
 bad "missing _headers"
+fresh
+rm "$W/d/404.html"
+bad "missing 404.html"
+fresh
+rm "$W/d/404.html"
+ln -s index.html "$W/d/404.html"
+bad "symlink in place of 404.html"
+fresh
+mkdir "$W/d/404"
+printf 'x' >"$W/d/404/index.html"
+bad "extra 404/ directory"
 fresh
 mkfifo "$W/d/pipe"
 bad "extra fifo"

@@ -2,8 +2,9 @@
 # Post-deploy smoke check for the static signature page.
 # Usage: smoke-site.sh <base-url> <artifact-dir>   (or set SITE_URL, SMOKE_ARTIFACT_DIR)
 # <artifact-dir> is the verified build that was deployed. It must hold exactly the
-# files site-manifest.sh expects. Each page and copy.js served must be byte for
-# byte (sha256) the artifact's file, so stale or altered live content fails.
+# files site-manifest.sh expects. Each page, copy.js and the 404 body served for an
+# unknown path must be byte for byte (sha256) the artifact's file (404.html for the
+# unknown path), so stale or altered live content fails.
 # SMOKE_PEOPLE_FILE: people list (default scripts/people.txt) naming the person pages to expect.
 # SMOKE_HEADERS_FILE: the _headers file holding the expected CSP (default ./_headers).
 # https only, except 127.0.0.1 and localhost (for the local test). No redirects followed.
@@ -102,13 +103,15 @@ if hdr root x-content-type-options | head -n1 | grep -qix 'nosniff'; then
     pass "3 X-Content-Type-Options nosniff on /"
 else bad "3 X-Content-Type-Options: nosniff missing on /"; fi
 
-# body_check <file> <want-signature-blocks 0|1>: prints the first problem, or nothing
+# body_check <file> <want-signature-blocks 0|1> [noscript]: prints the first problem, or nothing.
+# The scripts must be exactly /copy.js, or none at all when the third argument is noscript.
 body_check() {
-    python3 -I - "$1" "$2" <<'PY'
+    python3 -I - "$1" "$2" "${3:-}" <<'PY'
 import sys
 from html.parser import HTMLParser
 raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
 want = int(sys.argv[2])
+want_scripts = [] if sys.argv[3] == "noscript" else ["/copy.js"]
 errs = []
 for kind in ("desktop", "mobile"):
     n = raw.count('id="signature-%s"' % kind)
@@ -125,7 +128,7 @@ class P(HTMLParser):
             if k.lower() in ("src", "href") and v and v.strip().lower().startswith("javascript:"):
                 errs.append("javascript: URL")
 P().feed(raw)
-if scripts != ["/copy.js"]: errs.append("script tags=%r (want exactly ['/copy.js'])" % (scripts,))
+if scripts != want_scripts: errs.append("script tags=%r (want exactly %r)" % (scripts, want_scripts))
 print(errs[0] if errs else "")
 PY
 }
@@ -176,7 +179,11 @@ elif [ "$(hdr nf content-security-policy | grep -c .)" != 1 ] || [ "$(hdr nf con
     bad "$n unknown path 404 CSP count or value differs from $HDRS"
 elif ! hdr nf x-content-type-options | head -n1 | grep -qix 'nosniff'; then
     bad "$n unknown path 404 lacks X-Content-Type-Options: nosniff"
-else pass "$n unknown path is 404 with the artifact's CSP and nosniff"; fi
+elif ! same_bytes nf 404.html; then
+    bad "$n unknown path 404 body is not byte for byte the verified 404.html"
+elif [ -n "$(body_check "$W/nf.b" 0 noscript)" ]; then
+    bad "$n unknown path 404 body: $(body_check "$W/nf.b" 0 noscript)"
+else pass "$n unknown path is 404 with the artifact's CSP, nosniff and 404.html body"; fi
 
 [ "$fail" = 0 ] && echo "SMOKE OK" || echo "SMOKE FAILED"
 exit "$fail"
