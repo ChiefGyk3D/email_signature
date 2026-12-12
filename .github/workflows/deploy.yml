@@ -1,0 +1,307 @@
+# Deploy the signature page to Cloudflare Pages. Runs on a push to main or by
+# hand; never on a pull request, and it is not part of the `CI green` gate.
+# Setup and the credential path (Doppler over OIDC only; no GitHub secret is
+# read) are in docs/deploy.md. Pattern copied from no-php-no-cry's deploy.yml,
+# much smaller; to be replaced by the shared GYST pages-deploy workflow.
+#
+# Four jobs, each with only the permissions it needs:
+#   gate    waits for the `CI green` check run of ci.yml on this commit and
+#           finds that run's id. Reads checks and runs; holds no secret.
+#   verify  downloads the `signature-site` artifact of that CI run, re-checks
+#           it, and re-uploads it as `site-verified`. No secret.
+#   deploy  the only job that holds credentials (id-token: write). Re-checks
+#           the download before any secret exists, then publishes it.
+#   smoke   checks the live site. No credentials.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  # Deploy only a commit CI has passed. ci.yml runs on every push to main, so a
+  # `CI green` check run exists for the SHA this workflow runs on. A push
+  # trigger, not workflow_run, so no code from an untrusted branch is ever
+  # checked out here. The SHA is github.sha, fixed when this run started: a
+  # later push cannot change what this run waits for, downloads or deploys.
+  gate:
+    name: CI green on this commit
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      checks: read
+      actions: read
+    outputs:
+      ci-run-id: ${{ steps.run.outputs.id }}
+    steps:
+      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          # audit: this job holds no secret; the deploy job is the one that blocks.
+          egress-policy: audit
+
+      - name: Check out the wait script only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/wait-for-ci-green.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Wait for CI green
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: scripts/wait-for-ci-green.sh "$REPO" "$SHA"
+
+      # The artifact must come from the push run of ci.yml on this exact commit.
+      - name: Find the CI run for this commit
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          id="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=push&status=success&per_page=100" \
+            --jq "[.workflow_runs[] | select(.head_sha == \"${SHA}\" and .head_branch == \"${DEFAULT_BRANCH}\")] | sort_by(.run_started_at) | last | .id // empty")"
+          if ! [[ "$id" =~ ^[0-9]+$ ]]; then
+            echo "::error title=Deploy::no successful push run of ci.yml found for ${SHA}. Push the commit to main so CI runs on it, then re-run."
+            exit 1
+          fi
+          echo "id=${id}" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify the CI build
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # download an artifact of another run (ci.yml)
+    steps:
+      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          # audit, not block: the artifact host name varies per run and cannot
+          # be listed without a wildcard. This job holds no secret.
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /mobile_signature.html
+            /scripts/check-site.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Download the CI build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signature-site
+          path: site
+          run-id: ${{ needs.gate.outputs.ci-run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Only the three expected files, then the site checks
+        run: |
+          set -euo pipefail
+          # Nothing Pages would run or route: exactly these three files.
+          [ "$(find site -type f | sort | tr '\n' ' ')" = "site/_headers site/copy.js site/index.html " ] \
+            || { echo "::error title=Deploy::the artifact is not exactly index.html, copy.js and _headers"; find site; exit 1; }
+          SKIP_BUILD=1 DIST=site bash scripts/check-site.sh
+
+      - name: Upload the verified build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-verified
+          path: site
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy to Cloudflare Pages
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # Doppler OIDC; the only job that holds it
+    env:
+      WRANGLER_SEND_METRICS: "false"
+      CLOUDFLARE_PAGES_PROJECT: signature
+    steps:
+      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          # block, with an explicit list (no wildcards). The runner's own
+          # infrastructure hosts are allowed by the agent. UNMEASURED: it is
+          # what each step is known to reach. A missing host blocks that
+          # connection on the first run and the log names it (nothing was
+          # sent); add it here and re-run (docs/deploy.md).
+          egress-policy: block
+          allowed-endpoints: >-
+            api.cloudflare.com:443
+            api.doppler.com:443
+            api.github.com:443
+            github.com:443
+            registry.npmjs.org:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+
+      # Repository code before the credentials load: check-site.sh (reads the
+      # download, no network). After: ensure-pages-project.sh only (two curl
+      # calls, inputs validated first, no package loaded). Everything installs
+      # before any secret exists, from the lockfile with install scripts off,
+      # so a package never sees the token.
+      - name: Check out the Wrangler lockfile and the two scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /deploy/
+            /mobile_signature.html
+            /scripts/check-site.sh
+            /scripts/ensure-pages-project.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js (Wrangler needs 22 or newer)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install Wrangler (lockfile, no install scripts)
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          node_modules/.bin/wrangler --version
+
+      # After the checkout: actions/checkout cleans the workspace. Still before
+      # any secret exists.
+      - name: Download the verified build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site-verified
+          path: site
+
+      - name: Re-check the download before any credential exists
+        run: |
+          set -euo pipefail
+          [ "$(find site -type f | sort | tr '\n' ' ')" = "site/_headers site/copy.js site/index.html " ] \
+            || { echo "::error title=Deploy::the download is not exactly index.html, copy.js and _headers"; find site; exit 1; }
+          SKIP_BUILD=1 DIST=site bash scripts/check-site.sh
+
+      # All three come from repository variables, never a default: an empty one
+      # fails here, before anything is fetched (docs/deploy.md).
+      - name: Require the Doppler variables
+        env:
+          DOPPLER_PROJECT: ${{ vars.DOPPLER_PROJECT }}
+          DOPPLER_CONFIG: ${{ vars.DOPPLER_CONFIG }}
+          DOPPLER_CLOUDFLARE_IDENTITY_ID: ${{ vars.DOPPLER_CLOUDFLARE_IDENTITY_ID }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "${DOPPLER_PROJECT:-}" ] || missing="$missing DOPPLER_PROJECT"
+          [ -n "${DOPPLER_CONFIG:-}" ] || missing="$missing DOPPLER_CONFIG"
+          [ -n "${DOPPLER_CLOUDFLARE_IDENTITY_ID:-}" ] || missing="$missing DOPPLER_CLOUDFLARE_IDENTITY_ID"
+          if [ -n "$missing" ]; then
+            echo "::error title=Deploy::repository variable(s) not set:${missing}. See docs/deploy.md."
+            exit 1
+          fi
+          echo "Doppler variables are set."
+
+      # names is an export allow-list: only those two reach the job environment,
+      # and a missing one fails the step. It does not limit what is fetched: the
+      # config must hold only these two values (docs/deploy.md).
+      - name: Fetch Cloudflare credentials from Doppler
+        uses: ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@b277b4832b81bd8c89caeb060c529d5f9bcf8ef0 # v1.44.0
+        with:
+          project: ${{ vars.DOPPLER_PROJECT }}
+          config: ${{ vars.DOPPLER_CONFIG }}
+          identity-id: ${{ vars.DOPPLER_CLOUDFLARE_IDENTITY_ID }}
+          names: CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID
+
+      # If Doppler did not export both, fail, never skip. No GitHub secret is
+      # read anywhere in this workflow.
+      - name: Require Cloudflare credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          if [ -n "$missing" ]; then
+            echo "::error title=Deploy::missing:${missing}. Doppler (the project and config named by the repository variables) did not supply it. See docs/deploy.md."
+            exit 1
+          fi
+          echo "Cloudflare credentials present (values not shown)."
+
+      # Account > Cloudflare Pages > Edit includes creating a project.
+      # Idempotent: an existing project is left alone.
+      - name: Ensure the Pages project exists
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          PRODUCTION_BRANCH: ${{ github.event.repository.default_branch }}
+        run: scripts/ensure-pages-project.sh
+
+      - name: Publish with Wrangler
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          deploy/node_modules/.bin/wrangler pages deploy site \
+            --project-name "$CLOUDFLARE_PAGES_PROJECT" \
+            --branch "$BRANCH" \
+            --commit-hash "$COMMIT_SHA" \
+            --commit-message "Deploy ${COMMIT_SHA}"
+
+  smoke:
+    name: Smoke test the live site
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      SITE_URL: https://signature.chiefgyk3d.app
+    steps:
+      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          # audit, not block: unmeasured (artifact host varies per run).
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: /scripts/smoke-site.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Download the verified build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site-verified
+          path: site
+
+      - name: Smoke test
+        env:
+          SMOKE_HEADERS_FILE: site/_headers
+        run: bash scripts/smoke-site.sh "$SITE_URL"
