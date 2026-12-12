@@ -90,6 +90,7 @@ Edit the `href` and label of the two amber button links.
 
 - `signature.html` - Desktop email signature
 - `mobile_signature.html` - Mobile email signature with "Sent from Mobile" message
+- `server_signature.html` - Compact copy for an Exchange Online mail flow rule (see `docs/server-signature.md`)
 - `icons/amber/` - Amber 48x48 PNG icons for the 11 platforms (the older `icons/*.png` files are kept)
 - `assets/` - Renegade Tux mascot (512px original, 160px resize)
 - `example.png` - Older screenshot of the previous design
