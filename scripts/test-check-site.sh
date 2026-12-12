@@ -74,7 +74,7 @@ expect_fail "symlink in the build"; rm -f "$DIST/alias.html"; expect_pass "resto
 
 # source-file guards, using a copy of the repo sources and a people file
 S="$W/src"; mkdir -p "$S/scripts"
-cp "$ROOT"/*.html "$S/" ; cp "$ROOT/scripts/"*.sh "$ROOT/scripts/people.txt" "$S/scripts/"
+cp "$ROOT"/*.html "$S/" ; cp "$ROOT/scripts/"*.sh "$ROOT/scripts/people.txt" "$ROOT/scripts/allowed-hosts.txt" "$S/scripts/"
 sdist="$W/sdist"
 run_src() { DIST="$sdist" bash "$S/scripts/check-site.sh" >"$W/out" 2>&1; }
 printf '<script>alert(1)</script>\n' >>"$S/mobile_signature.html"
@@ -84,6 +84,54 @@ printf '<style>p{color:red}</style>\n' >>"$S/mobile_signature.html"
 if run_src; then echo "PASS: <style> in a source file is allowed by the CSP but noted ($(grep -m1 NOTE "$W/out"))"; else echo "FAIL: allowed <style> rejected"; cat "$W/out"; fail=1; fi
 sed -i "s/style-src 'unsafe-inline'; //" "$S/scripts/build-site.sh"
 if run_src; then echo "FAIL: <style> without CSP allowance not detected"; fail=1; else echo "PASS: <style> without CSP allowance detected ($(grep -m1 FAIL "$W/out"))"; fi
+
+cp "$ROOT/scripts/build-site.sh" "$S/scripts/build-site.sh"
+# Reviewed host list: a host a source adds does not approve itself.
+reset_src() { cp "$ROOT"/*.html "$S/"; }
+reset_src
+printf '<a href="https://attacker.example/x">x</a>\n' >>"$S/mobile_signature.html"
+if run_src; then echo "FAIL: planted attacker.example link in a source not detected"; fail=1; else echo "PASS: attacker.example link in a source detected ($(grep -m1 FAIL "$W/out"))"; fi
+reset_src
+printf '<img src="https://attacker.example/p.png" alt="x" width="1" height="1">\n' >>"$S/signature.html"
+if run_src; then echo "FAIL: planted attacker.example image in a source not detected"; fail=1; else echo "PASS: attacker.example image in a source detected ($(grep -m1 FAIL "$W/out"))"; fi
+reset_src
+printf '<a href="http://github.com/x">x</a>\n' >>"$S/signature.html"
+if run_src; then echo "FAIL: http:// link to an allowed host not detected"; fail=1; else echo "PASS: http:// link detected ($(grep -m1 FAIL "$W/out"))"; fi
+reset_src
+printf '<a href="//github.com/x">x</a>\n' >>"$S/signature.html"
+if run_src; then echo "FAIL: scheme-relative link not detected"; fail=1; else echo "PASS: scheme-relative link detected ($(grep -m1 FAIL "$W/out"))"; fi
+# the same host added to the list is accepted (the list is the only authority)
+reset_src
+printf '<a href="https://attacker.example/x">x</a>\n' >>"$S/mobile_signature.html"
+echo attacker.example >>"$S/scripts/allowed-hosts.txt"
+if run_src; then echo "PASS: a host added to allowed-hosts.txt is accepted"; else echo "FAIL: listed host rejected"; cat "$W/out"; fail=1; fi
+cp "$ROOT/scripts/allowed-hosts.txt" "$S/scripts/allowed-hosts.txt"
+rm -f "$S/scripts/allowed-hosts.txt"
+if run_src; then echo "FAIL: missing allowed-hosts.txt not detected"; fail=1; else echo "PASS: missing allowed-hosts.txt detected"; fi
+cp "$ROOT/scripts/allowed-hosts.txt" "$S/scripts/allowed-hosts.txt"
+
+# Element and attribute allowlist for source signatures.
+for el in '<meta http-equiv="refresh" content="0;url=https://attacker.example/">' '<base href="https://attacker.example/">' \
+  '<link rel="stylesheet" href="https://raw.githubusercontent.com/x.css">' '<iframe src="https://github.com/"></iframe>' \
+  '<frame src="https://github.com/">' '<object data="https://github.com/x"></object>' '<embed src="https://github.com/x">' \
+  '<form action="https://github.com/"><input name="a"></form>' '<input name="a">' '<button>x</button>' \
+  '<svg><a href="https://github.com/"><text>x</text></a></svg>' '<math><mi>x</mi></math>' '<template><p>x</p></template>' \
+  '<noscript><p>x</p></noscript>' '<script>x()</script>' '<audio src="https://github.com/x"></audio>' \
+  '<textarea>x</textarea>' '<title>x</title>' '<p onmouseover="x()">x</p>' '<p ONCLICK="x()">x</p>' \
+  '<a href="javascript:alert(1)">x</a>' '<a href="  JaVa&#x73;cript:alert(1)">x</a>' '<a href="java&#9;script:alert(1)">x</a>' \
+  '<a href="data:text/html,x">x</a>' '<a href="vbscript:x">x</a>' '<img src="data:image/png;base64,AAAA" alt="x">' \
+  '<p formaction="https://github.com/">x</p>' '<p srcdoc="x">x</p>' '<p style="background:url(https://attacker.example/x.png)">x</p>' \
+  '<style>@import "https://attacker.example/x.css";</style>' '<style>p{background:url(https://attacker.example/x)}</style>' \
+  '<!--[if mso]><meta http-equiv="refresh" content="0"><![endif]-->' '<!DOCTYPE html>' '<?php x ?>'; do
+  reset_src
+  printf '%s\n' "$el" >>"$S/mobile_signature.html"
+  if run_src; then echo "FAIL: planted $el not detected"; fail=1; else echo "PASS: planted $el detected ($(grep -m1 FAIL "$W/out"))"; fi
+done
+reset_src
+# harmless markup from the allowlist still passes
+printf '<p class="x" style="color:red" title="t"><span>a</span><br><b>b</b><em>c</em><ul><li>d</li></ul><h2>e</h2><a href="https://github.com/x" target="_blank" rel="noopener">f</a></p>\n' >>"$S/mobile_signature.html"
+if run_src; then echo "PASS: allowlisted markup accepted"; else echo "FAIL: allowlisted markup rejected"; cat "$W/out"; fail=1; fi
+reset_src
 
 [ "$fail" = 0 ] && echo "ALL TESTS PASSED" || echo "TESTS FAILED"
 exit "$fail"
