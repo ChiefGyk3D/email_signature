@@ -32,6 +32,7 @@ class H(BaseHTTPRequestHandler):
             return self.out(200, "text/html; charset=utf-8", body, mode != "no_nosniff", mode == "dup_csp")
         if path == "/copy.js":
             return self.out(200, "text/javascript", (dist / "copy.js").read_bytes(), True)
+        if mode == "soft200": return self.out(200, "text/html", b"<p>soft</p>", True)
         self.out(404, "text/plain", b"not found", True)
     def out(self, code, ct, body, nosniff, dup=False):
         self.send_response(code)
@@ -77,6 +78,7 @@ expect_fail extra_script "second script tag"
 expect_fail handler "inline on* handler"
 expect_fail js404 "copy.js 404"
 expect_fail root500 "/ returning 500"
+expect_fail soft200 "unknown path returning 200"
 # wrong CSP value
 echo "  Content-Security-Policy: default-src 'self'" >"$W/other_headers"
 if SMOKE_HEADERS_FILE="$W/other_headers" bash "$ROOT/scripts/smoke-site.sh" "$BASE" >/dev/null 2>&1; then echo "FAIL: CSP mismatch not detected"; fail=1; else echo "PASS: CSP mismatch detected"; fi
