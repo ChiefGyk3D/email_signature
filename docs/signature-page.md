@@ -23,3 +23,7 @@ Content-Security-Policy: default-src 'none'; img-src https://raw.githubuserconte
 ## Deploy
 
 Handled in a later change.
+
+## Post-deploy smoke check
+
+`scripts/smoke-site.sh <base-url>` (or `SITE_URL`) checks a deployed site: `/` is 200 HTML, exactly one CSP header equal to the `_headers` policy (`SMOKE_HEADERS_FILE`, default `./_headers`), nosniff, one signature block and only the `/copy.js` script with no `javascript:` URL or `on*` handler, `/copy.js` is served as JavaScript with nosniff, and an unknown path is 404. It uses https only (http only for 127.0.0.1 and localhost) and follows no redirects. `bash scripts/test-smoke-site.sh` proves it against a local server.
