@@ -47,7 +47,7 @@ class Scan:
     unterminated quote), which the guard treats as failures."""
 
     def __init__(s, text):
-        s.t, s.n, s.out, s.cmds, s.probs, s.redirs, s.cmdtexts = text, len(text), [], [], [], [], []
+        s.t, s.n, s.out, s.cmds, s.probs, s.redirs, s.cmdtexts, s.assigns = text, len(text), [], [], [], [], [], []
         s.run(0, None)
 
     def pe(s, i):
@@ -96,13 +96,16 @@ class Scan:
 
     def run(s, i, closer):
         t, n, out = s.t, s.n, s.out
-        st = dict(expect=True, word="", in_word=False, redir=False, case=False, ws=0, cur=None, curw=None)
+        st = dict(expect=True, word="", in_word=False, redir=False, case=False, ws=0, cur=None, curw=None, pa=None, pn=[], pre=False)
 
         def close_cmd():
             # the simple command that started at st["cur"] ends here: keep its word and its exact text
             if st["cur"] is not None:
-                s.cmdtexts.append((st["curw"], "".join(out[st["cur"]:]).strip()))
+                s.cmdtexts.append((st["curw"], "".join(out[st["cur"]:]).strip(), st["pre"]))
                 st["cur"] = None
+            elif st["pa"] is not None:
+                s.assigns.extend(st["pn"])      # assignments with no command after them
+            st["pa"], st["pn"], st["pre"] = None, [], False
 
         def begin():
             if not st["in_word"]:
@@ -123,6 +126,10 @@ class Scan:
                     st["case"], st["expect"] = False, True
                 return
             if ASSIGN.match(w):
+                # a prefix of a later command: that command's recorded text starts here
+                if st["pa"] is None:
+                    st["pa"] = st["ws"]
+                st["pn"] = st["pn"] + [w.split("=")[0].rstrip("+")]
                 return
             if close_next and closer != ")":
                 return          # a case pattern such as  index[.]html)
@@ -130,7 +137,9 @@ class Scan:
                 w = w[:-2]
             s.cmds.append(w)
             if w not in RESERVED:
-                st["cur"], st["curw"] = st["ws"], w
+                st["pre"] = st["pa"] is not None
+                st["cur"], st["curw"] = (st["pa"] if st["pa"] is not None else st["ws"]), w
+                st["pa"], st["pn"] = None, []
             if w == "case":
                 st["case"] = True
             st["expect"] = w in RESERVED
@@ -204,6 +213,8 @@ class Scan:
                     if m.group(1) == "<<":
                         s.probs.append("here-document")
                     finish(False)
+                    if st["expect"] and st["cur"] is None and st["pa"] is None:
+                        st["pa"] = len(out)     # a redirection before the command word
                     st["redir"], st["in_word"], st["word"] = m.group(1), False, ""
                     out.append(m.group(0)); i = m.end()
                     st["in_word"] = False
@@ -331,7 +342,7 @@ if mode == "commands":
                 if re.match(r"\s{8}[A-Za-z_-]+:", l):
                     break
                 run_txt += l + "\n"
-        for w, tx in Scan(run_txt).cmdtexts:
+        for w, tx, _pre in Scan(run_txt).cmdtexts:
             print("%s\t%s" % (w, tx.replace("\n", "\\n")))
     sys.exit(0)
 if mode == "print":
@@ -410,14 +421,14 @@ FORMS = {
         'npm ci --ignore-scripts --no-audit --no-fund',
     ],
     'read': [
-        'read -r f',
+        'IFS= read -r f',
         'read -r page_total page_count <<<"$shape"',
-        'read -r _ newest_id newest_conclusion <<<"$newest"',
+        'IFS="$tab" read -r _ newest_id newest_conclusion <<<"$newest"',
     ],
     'sort': [
-        'sort -u',
-        'sort',
-        'sort -t "$tab" -k1,1 -k2,2n',
+        'LC_ALL=C sort -u',
+        'LC_ALL=C sort',
+        'LC_ALL=C sort -t "$tab" -k1,1 -k2,2n',
     ],
     'wc': [
         'wc -l',
@@ -473,6 +484,35 @@ FORMS = {
 }
 def norm_form(x):
     return re.sub(r"\s+", " ", x).strip()
+# Variable names the reviewed deploy job assigns on their own (no command after the assignment).
+# An assignment before a command word is only allowed inside a reviewed form in FORMS.
+ASSIGNED = {
+    "cjs",
+    "got",
+    "have",
+    "hdr",
+    "head",
+    "home",
+    "idx",
+    "lines",
+    "listing",
+    "missing",
+    "more",
+    "newest",
+    "newest_conclusion",
+    "newest_id",
+    "nf",
+    "page",
+    "people",
+    "rc",
+    "runs",
+    "seen",
+    "shape",
+    "tab",
+    "total",
+    "want",
+    "work",
+}
 FREE_CMDS = {"echo", "printf", "exit", "[", "[[", "fail", "if", "then", "else", "elif", "fi", "while", "do", "done", "case", "esac", "{", "}"}
 ALLOWED_CMDS = FREE_CMDS | set(FORMS)
 # Where a redirection may write (reviewed literals, exact text).
@@ -534,8 +574,13 @@ for idx, b in enumerate(bodies):
     for w in sc.cmds:
         if w not in ALLOWED_CMDS:
             bad.append("%s: command %s is not in the allowlist" % (where, w))
-    for w, tx in sc.cmdtexts:
-        if w in FORMS and norm_form(tx) not in FORMS[w]:
+    for name in sc.assigns:
+        if name not in ASSIGNED:
+            bad.append("%s: assignment to %s is not a reviewed variable" % (where, name))
+    for w, tx, pre in sc.cmdtexts:
+        if pre and w not in FORMS:
+            bad.append("%s: %s has an assignment or redirection before it: %s" % (where, w, tx[:100]))
+        elif w in FORMS and norm_form(tx) not in FORMS[w]:
             bad.append("%s: %s is not a reviewed form: %s" % (where, w, tx[:100]))
     # Redirection: only reviewed literal targets. A target built from variables, or an
     # indirect expansion, could point at any file (the runner's env or path file included).
@@ -946,12 +991,12 @@ if plant "$PUBLISH" before "$GOOD" && g "$W/mut.yml"; then echo "PASS: a scrubbe
     echo "FAIL: scrubbed Wrangler step rejected: $(cat "$W/out")"
     fail=1
 fi
-if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          echo "$(printf x | sha256sum)" | sort -u' && g "$W/mut.yml"; then echo "PASS: a step of plain system tools is accepted"; else
+if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          echo "$(printf x | sha256sum)" | LC_ALL=C sort -u' && g "$W/mut.yml"; then echo "PASS: a step of plain system tools is accepted"; else
     echo "FAIL: plain system-tool step rejected: $(cat "$W/out")"
     fail=1
 fi
 # A comment, or a # inside quotes or in the middle of a word, is read as the shell reads it.
-if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          # . evil and bash evil, in a comment\n          echo "a # b" # trailing . evil\n          echo a#b "${#BASH}" | sort -u' && g "$W/mut.yml"; then echo "PASS: comments and quoted # are read as the shell reads them"; else
+if plant "$BEFORE" before '      - name: x\n        run: |\n          set -euo pipefail\n          # . evil and bash evil, in a comment\n          echo "a # b" # trailing . evil\n          echo a#b "${#BASH}" | LC_ALL=C sort -u' && g "$W/mut.yml"; then echo "PASS: comments and quoted # are read as the shell reads them"; else
     echo "FAIL: comment handling rejected a plain step: $(cat "$W/out")"
     fail=1
 fi
@@ -1358,7 +1403,7 @@ for where in before after; do
     done
 done
 # a reviewed form is accepted (every form is copied from the real workflow)
-if plant "$BEFORE" before "$(FORMSTEP "echo a | sed '/^\$/d' | sort -u | wc -l")" && g "$W/mut.yml"; then echo "PASS: reviewed forms of sed, sort and wc are accepted"; else
+if plant "$BEFORE" before "$(FORMSTEP "echo a | sed '/^\$/d' | LC_ALL=C sort -u | wc -l")" && g "$W/mut.yml"; then echo "PASS: reviewed forms of sed, sort and wc are accepted"; else
     echo "FAIL: reviewed forms rejected: $(cat "$W/out")"
     fail=1
 fi
@@ -1367,6 +1412,31 @@ if bash "$ROOT/scripts/test-deploy-workflow.sh" --print-commands | grep -qF "sed
     echo "FAIL: --print-commands did not list the sed form"
     fail=1
 fi
+# A variable assignment or a redirection before a command word is part of that command: the
+# recorded text starts at the first word, so a prefix on any allowed word fails unless that exact
+# text is a reviewed form. A standalone assignment is allowed only for the reviewed names.
+for where in before after; do
+    marker="$BEFORE"
+    [ "$where" = after ] && marker="$AFTER"
+    for line in \
+        "LOADVAR=./lib.so LC_ALL=C sort -u" \
+        "LOADVAR=./lib.so sed -n '\$p'" \
+        "PFX=1 jq -r .a" \
+        "PFX=1 find . -mindepth 1 -printf '%y %P\\\\n'" \
+        "PFX=1 LC_ALL=C sort" \
+        "PFX=1 cut -d' ' -f1" \
+        "PFX=1 gh api repos/o/r" \
+        ">out sed -n '\$p'" \
+        "2>/dev/null LC_ALL=C sort -u" \
+        "PFX=1 IFS= read -r f"; do
+        negm "$marker" "$where" "$(FORMSTEP "$line")" "is not a reviewed form"
+    done
+    for line in "PFX=1 echo x" "PFX=1 printf x" "PFX=1 exit 0" ">out echo x"; do
+        negm "$marker" "$where" "$(FORMSTEP "$line")" "has an assignment or redirection before it"
+    done
+    negm "$marker" "$where" "$(FORMSTEP "zz=1")" "is not a reviewed variable"
+    negm "$marker" "$where" "      - name: x\n${SETUP}$(fn "PFX=1 $ENVI")" "is not a reviewed form"
+done
 CISTEPS="${CI_GATE_FILE:-$ROOT/scripts/ci-gate.sha256}"
 cic() { python3 -I "$W/ciguard.py" all "$1" "${2:-$CISTEPS}" >"$W/cout" 2>&1; } # scan and digests
 cis() { python3 -I "$W/ciguard.py" scan "$1" >"$W/cout" 2>&1; }                 # scan only
