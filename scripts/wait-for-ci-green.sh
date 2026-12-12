@@ -64,19 +64,24 @@ done
     exit 2
 }
 
+# Fields are tab separated, and `read` with a tab IFS collapses EMPTY fields (tab
+# is whitespace to it), which shifts every later field. So a missing value is
+# written as "-", never left empty. (An unfinished run has no conclusion: left
+# empty, its event field slid into the wrong column, the run was dropped as "not a
+# push run", and an older green run decided.)
 # One "started<TAB>id<TAB>status<TAB>conclusion<TAB>suite<TAB>event<TAB>branch<TAB>head_sha<TAB>prs"
 # line per run of the workflow file on this commit. A missing run_started_at
 # sorts as the newest.
 runs_query() {
     "$gh_bin" api --paginate "repos/${repo}/actions/workflows/${workflow}/runs?head_sha=${sha}&event=push&branch=${default_branch}&per_page=100" \
-        --jq '.workflow_runs[] | [(.run_started_at // "9999-12-31T23:59:59Z"), (.id | tostring), (.status // ""), (.conclusion // ""), (.check_suite_id | tostring), (.event // ""), (.head_branch // ""), (.head_sha // ""), ((.pull_requests // []) | length | tostring)] | @tsv'
+        --jq '.workflow_runs[] | [(.run_started_at // "9999-12-31T23:59:59Z"), (.id | tostring), (.status // "-"), (.conclusion // "-"), (.check_suite_id | tostring), (.event // "-"), (.head_branch // "-"), (.head_sha // "-"), ((.pull_requests // []) | length | tostring)] | @tsv'
 }
 
 # One "suite<TAB>status<TAB>conclusion" line per check run with this name that
 # belongs to the GitHub Actions app.
 checks_query() {
     "$gh_bin" api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" \
-        --jq ".check_runs[] | select(.name == \"${name}\" and .app.slug == \"github-actions\") | [(.check_suite.id | tostring), (.status // \"\"), (.conclusion // \"\")] | @tsv"
+        --jq ".check_runs[] | select(.name == \"${name}\" and .app.slug == \"github-actions\") | [(.check_suite.id | tostring), (.status // \"-\"), (.conclusion // \"-\")] | @tsv"
 }
 
 start=$SECONDS
@@ -92,7 +97,7 @@ while :; do
     while IFS=$'\t' read -r started id status conclusion suite event branch head prs; do
         [[ "$id" =~ ^[0-9]+$ ]] || continue
         [[ "$event" == push && "$branch" == "$default_branch" && "$prs" == 0 ]] || continue
-        [[ -n "$head" && "$head" == "$sha"* ]] || continue
+        [[ "$head" == "$sha"* ]] || continue
         matching+="${started}"$'\t'"${id}"$'\t'"${status}"$'\t'"${conclusion}"$'\t'"${suite}"$'\n'
     done <<<"$all"
 
@@ -104,7 +109,8 @@ while :; do
 
     if [[ "$status" == completed ]]; then
         if [[ "$conclusion" != success ]]; then
-            echo "gate: ${workflow} concluded ${conclusion:-unknown} on ${sha}; not deploying"
+            [[ "$conclusion" != - ]] || conclusion=unknown
+            echo "gate: ${workflow} concluded ${conclusion} on ${sha}; not deploying"
             exit 1
         fi
         # The run succeeded. Its own `CI green` check run must agree.
@@ -127,7 +133,8 @@ while :; do
                 fi
                 exit 0
             fi
-            echo "gate: '${name}' concluded ${c_conclusion:-unknown} in the run on ${sha}; not deploying"
+            [[ "$c_conclusion" != - ]] || c_conclusion=unknown
+            echo "gate: '${name}' concluded ${c_conclusion} in the run on ${sha}; not deploying"
             exit 1
         fi
         status=waiting-for-check
