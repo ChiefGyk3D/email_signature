@@ -215,7 +215,7 @@ ALLOWED_USES = {
 # step defines (fail, wr) is listed by name. Anything else, a download tool, an
 # interpreter, the dot builtin, fails here even when no other rule names it.
 ALLOWED_CMDS = {
-    "set", "echo", "printf", "exit", "read", "[", "[[", "if", "then", "fi", "while", "do", "done", "case", "esac",
+    "set", "echo", "printf", "exit", "read", "[", "[[", "if", "then", "else", "fi", "while", "do", "done", "case", "esac",
     "{", "}", "fail", "wr", "cd", "env", "mktemp", "find", "sort", "sed", "tr", "cut", "wc", "xargs", "sha256sum",
     "gh", "jq", "npm",
 }
@@ -641,7 +641,11 @@ else
 printf '%s\n' "$*" >>"$FAKE_LOG"
 case "$*" in
     *"/commits/"*) cat "$FAKE_HEAD" ;;
-    *"/actions/workflows/ci.yml/runs?"*) cat "$FAKE_RUNS" ;;
+    *"/actions/workflows/ci.yml/runs?"*)
+        page="$(printf '%s' "$*" | sed -n 's/.*[&?]page=\([0-9][0-9]*\).*/\1/p')"
+        page="${page:-1}"
+        if [ -f "$FAKE_RUNS.$page" ]; then cat "$FAKE_RUNS.$page"; elif [ "$page" = 1 ]; then cat "$FAKE_RUNS"; elif [ -f "$FAKE_RUNS.rest" ]; then cat "$FAKE_RUNS.rest"; else echo '{"workflow_runs": []}'; fi
+        ;;
     *)
         echo "unexpected gh call: $*" >&2
         exit 9
@@ -660,7 +664,7 @@ out = []
 for sp in specs:
     f = sp.split("|") + [""] * 6
     r = {"id": int(f[0]), "event": f[3] or "push", "head_branch": f[4] or "main", "head_sha": f[5] or sha}
-    if f[1] != "-": r["run_started_at"] = f[1]
+    if f[1] != "-": r["run_started_at"] = None if f[1] == "null" else f[1]
     if f[2] != "-": r["conclusion"] = f[2] if f[2] != "null" else None
     out.append(r)
 print(json.dumps({"total_count": total, "workflow_runs": out}))
@@ -733,9 +737,50 @@ PY
     printf '{}\n' >"$W/fb/r"
     fresh empty "$SHA" 100 "$W/fb/r"
     want "an answer with no runs at all (fails the job)" 1 ""
-    runs 150 "100|$T1|success" >"$W/fb/r"
-    fresh partial "$SHA" 100 "$W/fb/r"
-    want "more runs than one page lists" 1 ""
+    # a run with no start time yet sorts as the NEWEST, as in the gate script
+    runs 2 "100|$T1|success" "200|null|null" >"$W/fb/r"
+    fresh nullstart "$SHA" 100 "$W/fb/r"
+    want "a queued run with a null start time is the newest and pending (fails the job)" 1 ""
+    runs 2 "100|$T1|success" "200|null|success" >"$W/fb/r"
+    fresh nullstart_ok "$SHA" 200 "$W/fb/r"
+    want "a run with a null start time that is the gated, passed run" 0 "false "
+    # pagination: 101 runs on one commit across two pages; the newest, on page 2, is the gated one
+    python3 -I - "$SHA" "$W/fb/r" <<'PY'
+import json, sys
+sha, base = sys.argv[1:3]
+def run(i, t): return {"id": i, "event": "push", "head_branch": "main", "head_sha": sha, "run_started_at": t, "conclusion": "success"}
+json.dump({"total_count": 101, "workflow_runs": [run(i, "2026-12-12T10:00:00Z") for i in range(1, 101)]}, open(base + ".1", "w"))
+json.dump({"total_count": 101, "workflow_runs": [run(101, "2026-12-12T11:00:00Z")]}, open(base + ".2", "w"))
+json.dump({"total_count": 101, "workflow_runs": []}, open(base, "w"))
+PY
+    fresh pages "$SHA" 101 "$W/fb/r"
+    want "101 runs on the commit over two pages, the newest is the gated run" 0 "false "
+    grep -q 'page=2' "$W/fb/log" && echo "PASS: freshness: the second page was requested" || {
+        echo "FAIL: freshness: page 2 was never requested: $(cat "$W/fb/log")"
+        fail=1
+    }
+    fresh pages_old "$SHA" 100 "$W/fb/r"
+    want "101 runs over two pages, the gated run is not the newest (fails the job)" 1 ""
+    rm -f "$W/fb/r.1" "$W/fb/r.2"
+    # more pages than the bound: every page is full
+    python3 -I - "$SHA" "$W/fb/r" <<'PY'
+import json, sys
+sha, base = sys.argv[1:3]
+runs = [{"id": i, "event": "push", "head_branch": "main", "head_sha": sha, "run_started_at": "2026-12-12T10:00:00Z", "conclusion": "success"} for i in range(1, 101)]
+json.dump({"total_count": 5000, "workflow_runs": runs}, open(base + ".rest", "w"))
+json.dump({"total_count": 5000, "workflow_runs": runs}, open(base, "w"))
+PY
+    fresh toomany "$SHA" 100 "$W/fb/r"
+    want "more pages than the bound of 10 (fails the job)" 1 ""
+    if grep -q 'page=11' "$W/fb/log"; then
+        echo "FAIL: freshness: page 11 was requested"
+        fail=1
+    else echo "PASS: freshness: reading stops at page 10 ($(grep -c 'page=' "$W/fb/log") run-list requests)"; fi
+    grep -q 'beyond\|more than 10 pages' "$W/fb/out" && echo "PASS: freshness: the bound error names the reason" || {
+        echo "FAIL: freshness: bound error unclear: $(cat "$W/fb/out")"
+        fail=1
+    }
+    rm -f "$W/fb/r.rest"
     runs 1 "100|$T1|success" >"$W/fb/r"
     fresh badid "$SHA" "x1" "$W/fb/r"
     want "no valid run id from the gate" 1 ""

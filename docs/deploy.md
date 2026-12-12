@@ -64,8 +64,9 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    pending or failed), the job fails with an error naming the reason and
    publishes nothing, because a green run that published nothing would be a
    false state; re-run Deploy once CI has settled. Only the moved branch head is
-   a green skip. More runs on the commit than one page of 100 also fails the
-   job. The project step and the publish step run
+   a green skip. The run list is read page by page (100 per page, at most 10
+   pages; more fails the job) and ordered as the gate script orders it: by start
+   time, a run with no start time yet counting as the newest, then by id. The project step and the publish step run
    only when this step said `skip=false`; `scripts/test-deploy-workflow.sh` fails
    if any Cloudflare-writing step comes before it or lacks that condition, and
    runs the step against a stub for each case. The job runs harden-runner in `block` mode with an explicit, unmeasured

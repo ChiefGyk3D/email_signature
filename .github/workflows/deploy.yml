@@ -343,19 +343,41 @@ jobs:
             echo "::error title=Deploy::no CI run id from the gate job"
             exit 1
           }
-          # The newest push run of ci.yml on this commit and branch (by start time,
-          # then id), whatever it is now: pending, failed or passed.
-          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=$DEFAULT_BRANCH&per_page=100")"
-          newest="$(printf '%s' "$runs" | jq -r --arg s "$GITHUB_SHA" --arg b "$DEFAULT_BRANCH" '
-            (.workflow_runs // []) as $r
-            | ((.total_count // 0) as $t | if $t > ($r | length) then "partial" else "all" end) as $seen
-            | ([$r[] | select(.event == "push" and .head_branch == $b and .head_sha == $s)]
-               | sort_by([(.run_started_at // ""), (.id // 0)]) | last // {}) as $n
-            | "\($n.id // "-") \($n.conclusion // "-") \($seen)"')"
-          read -r newest_id newest_conclusion seen <<<"$newest"
-          if [ "$seen" != all ]; then
-            echo "::error title=Deploy::more ci.yml runs on this commit than one page lists; not publishing."
-            exit 1
+          # The newest push run of ci.yml on this commit and branch, whatever it is
+          # now: pending, failed or passed. All pages are read (100 per page, at
+          # most 10 pages), then the runs are ordered as the gate script orders
+          # them: by start time, a run with no start time yet counting as the
+          # newest (the same sentinel as scripts/wait-for-ci-green.sh), then by
+          # numeric id. One tab-separated line per run keeps every value non-empty.
+          tab="$(printf '\t')"
+          lines=""
+          page=1
+          more=1
+          while [ "$more" = 1 ]; do
+            if [ "$page" -gt 10 ]; then
+              echo "::error title=Deploy::more than 10 pages (1000 runs) of ci.yml runs on this commit; not publishing."
+              exit 1
+            fi
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=$DEFAULT_BRANCH&per_page=100&page=$page")"
+            got="$(printf '%s' "$runs" | jq -r --arg s "$GITHUB_SHA" --arg b "$DEFAULT_BRANCH" '(.workflow_runs // [])[] | select(.event == "push" and .head_branch == $b and .head_sha == $s) | [(.run_started_at // "9999-12-31T23:59:59Z"), ((.id // 0) | tostring), (.conclusion // "-")] | @tsv')"
+            lines="$lines$got"$'\n'
+            count="$(printf '%s' "$runs" | jq -r '(.workflow_runs // []) | length')"
+            [[ "$count" =~ ^[0-9]+$ ]] || {
+              echo "::error title=Deploy::could not read the ci.yml run list"
+              exit 1
+            }
+            if [ "$count" -ge 100 ]; then
+              page=$((page + 1))
+            else
+              more=0
+            fi
+          done
+          lines="$(printf '%s' "$lines" | sed '/^$/d')"
+          newest_id="-"
+          newest_conclusion="-"
+          if [ -n "$lines" ]; then
+            newest="$(printf '%s\n' "$lines" | LC_ALL=C sort -t "$tab" -k1,1 -k2,2n | sed -n '$p')"
+            IFS="$tab" read -r _ newest_id newest_conclusion <<<"$newest"
           fi
           # Anything but "the gated run is the newest and passed" fails the job: a
           # green run that published nothing would be a false state. Re-run Deploy
