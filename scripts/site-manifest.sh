@@ -40,13 +40,13 @@ verify() {
   while IFS=' ' read -r t p; do
     [ -n "$t" ] || continue
     case "$t" in
-      f) printf '%s\n' "$want_files" | grep -Fxq -- "$p" || { echo "FAIL: unexpected file $p"; bad=1; } ;;
-      d) printf '%s\n' "$want_dirs" | grep -Fxq -- "$p" || { echo "FAIL: unexpected directory $p"; bad=1; } ;;
+      f) grep -Fxq -- "$p" <<<"$want_files" || { echo "FAIL: unexpected file $p"; bad=1; } ;;
+      d) grep -Fxq -- "$p" <<<"$want_dirs" || { echo "FAIL: unexpected directory $p"; bad=1; } ;;
       *) echo "FAIL: $p is type '$t' (only plain files and the person directories are allowed)"; bad=1 ;;
     esac
   done <<<"$have"
   while IFS= read -r p; do
-    printf '%s\n' "$have" | grep -Fxq -- "f $p" || { echo "FAIL: missing $p"; bad=1; }
+    grep -Fxq -- "f $p" <<<"$have" || { echo "FAIL: missing $p"; bad=1; }
   done <<<"$want_files"
   [ "$bad" = 0 ] || exit 1
   echo "OK: $dir holds exactly the $(printf '%s\n' "$want_files" | wc -l) expected files"
