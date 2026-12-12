@@ -113,13 +113,10 @@ jobs:
           run-id: ${{ needs.gate.outputs.ci-run-id }}
           github-token: ${{ github.token }}
 
-      - name: Only the three expected files, then the site checks
-        run: |
-          set -euo pipefail
-          # Nothing Pages would run or route: exactly these three files.
-          [ "$(find site -type f | sort | tr '\n' ' ')" = "site/_headers site/copy.js site/index.html " ] \
-            || { echo "::error title=Deploy::the artifact is not exactly index.html, copy.js and _headers"; find site; exit 1; }
-          SKIP_BUILD=1 DIST=site bash scripts/check-site.sh
+      # check-site.sh first requires exactly the files scripts/site-manifest.sh
+      # derives from scripts/people.txt (no extra file, directory or symlink).
+      - name: Exact file set, then the site checks
+        run: SKIP_BUILD=1 DIST=site bash scripts/check-site.sh
 
       - name: Upload the verified build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -198,11 +195,7 @@ jobs:
           path: site
 
       - name: Re-check the download before any credential exists
-        run: |
-          set -euo pipefail
-          [ "$(find site -type f | sort | tr '\n' ' ')" = "site/_headers site/copy.js site/index.html " ] \
-            || { echo "::error title=Deploy::the download is not exactly index.html, copy.js and _headers"; find site; exit 1; }
-          SKIP_BUILD=1 DIST=site bash scripts/check-site.sh
+        run: SKIP_BUILD=1 DIST=site bash scripts/check-site.sh
 
       # All three come from repository variables, never a default: an empty one
       # fails here, before anything is fetched (docs/deploy.md).

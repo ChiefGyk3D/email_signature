@@ -65,6 +65,13 @@ expect_fail "signature block on landing"; rebuild; expect_pass "restored after l
 rm -f "$DIST/copy.js"
 expect_fail "missing copy.js"; rebuild; expect_pass "restored after missing copy.js"
 
+printf 'x' >"$DIST/_worker.js"
+expect_fail "extra _worker.js in the build"; rm -f "$DIST/_worker.js"; expect_pass "restored after extra _worker.js"
+mkdir "$DIST/functions"
+expect_fail "extra functions/ directory in the build"; rmdir "$DIST/functions"; expect_pass "restored after extra functions/"
+ln -s index.html "$DIST/alias.html"
+expect_fail "symlink in the build"; rm -f "$DIST/alias.html"; expect_pass "restored after symlink"
+
 # source-file guards, using a copy of the repo sources and a people file
 S="$W/src"; mkdir -p "$S/scripts"
 cp "$ROOT"/*.html "$S/" ; cp "$ROOT/scripts/"*.sh "$ROOT/scripts/people.txt" "$S/scripts/"
