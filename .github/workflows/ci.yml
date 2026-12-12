@@ -1,0 +1,93 @@
+# CI for email_signature. Shell lint and security scans call the shared workflows in
+# ChiefGyk3D/git-your-ship-together (GYST); the site build and its checks are the one local job.
+# `CI green` is the single required check. It stays a job of this file because a called workflow's
+# check run is named `<caller job> / <job>` and branch protection names `CI green` exactly.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, Monday 06:00 UTC, so new advisories surface between commits
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  shell:
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/bash-ci.yml@b277b4832b81bd8c89caeb060c529d5f9bcf8ef0 # v1.44.0
+    permissions:
+      contents: read
+    with:
+      paths: scripts
+      egress-policy: block
+
+  security:
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/security.yml@b277b4832b81bd8c89caeb060c529d5f9bcf8ef0 # v1.44.0
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: write
+      id-token: write   # declared by the called workflow's snyk and scorecard jobs; checked statically
+    with:
+      codeql-languages: actions   # no CodeQL language in this repository besides workflows
+      pip-audit-requirements: ""  # no Python dependencies; the empty string skips the job
+      egress-policy: block
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and check the site
+        run: bash scripts/check-site.sh
+      - name: Test the site checker
+        run: bash scripts/test-check-site.sh
+      - name: Upload the built site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signature-site
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  ci-green:
+    name: CI green
+    if: always()
+    needs: [shell, security, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$RESULTS"
+          bad="$(echo "$RESULTS" | python3 -c '
+          import json, sys
+          needs = json.load(sys.stdin)
+          print(" ".join(k for k, v in needs.items() if v["result"] != "success"))
+          ')"
+          if [ -n "$bad" ]; then
+            echo "not green: $bad"
+            exit 1
+          fi
