@@ -6,12 +6,15 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 file="$here/server_signature.html"
 sender="${1:-user@example.com}"
 limit=4800
-[ -f "$file" ] || { echo "error: $file not found" >&2; exit 1; }
-html="$(tr -d '\r\n' < "$file")"
+[ -f "$file" ] || {
+    echo "error: $file not found" >&2
+    exit 1
+}
+html="$(tr -d '\r\n' <"$file")"
 len="${#html}"
 if [ "$len" -gt "$limit" ]; then
-  echo "error: server_signature.html is $len characters, limit is $limit (Exchange allows 5000)" >&2
-  exit 1
+    echo "error: server_signature.html is $len characters, limit is $limit (Exchange allows 5000)" >&2
+    exit 1
 fi
 # PowerShell single-quoted strings: double every single quote.
 esc="${html//\'/\'\'}"

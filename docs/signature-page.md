@@ -1,0 +1,51 @@
+# Signature copy site
+
+A small static site for https://signature.chiefgyk3d.app with no third-party scripts, fonts or trackers.
+
+| Path | Content |
+|---|---|
+| `/` | Landing page: short steps and one card per person |
+| `/<slug>/` | That person's desktop and mobile signature, each with its own Copy button |
+| `/copy.js` | The one script; each button's `data-copy-target` names the block id |
+
+Each signature sits in `<div id="signature-desktop">` or `<div id="signature-mobile">`, inserted verbatim from the source file. On a phone, paste the MOBILE version into Outlook mobile (it may flatten some styling).
+
+## Build
+
+```
+bash scripts/build-site.sh       # writes dist/ (index.html, <slug>/index.html, copy.js, _headers)
+bash scripts/check-site.sh       # builds, then checks every page against its source files
+bash scripts/test-check-site.sh  # proves the check fails on planted defects
+```
+
+The check fails if a source file uses an element or attribute outside an allowlist (no `meta`, `base`, `link`, frames, forms, `svg`, scripts or `on*` attributes), links to a host not in `scripts/allowed-hosts.txt`, holds a `<style>` block while the CSP lacks `style-src 'unsafe-inline'`. CSS may use `@media` and plain-word comments between rules; escapes, other at-rules and URL-taking functions fail. A `<style>` block is allowed by today's CSP and reported as a NOTE (Outlook mobile may strip it).
+
+Three more rules apply:
+
+- Markup must be balanced. The source parser keeps a stack of open elements: a void element (`br`, `hr`, `img`) needs no end tag, every other start tag must be closed, an end tag must match the innermost open element, and anything still open at the end fails. `<a>` may not nest, and a `<p>`, `<li>`, `<td>` or `<tr>` start that a browser would close or move on its own fails, so the DOM a browser builds is the tree the check saw.
+- Each built page is parsed whole: every element closes in order, both Copy buttons and the `/copy.js` script sit outside every signature region, and the region markers (`<div id="signature-K">` and `</div><!--/signature-K-->`) pair up exactly once per signature.
+- Link hosts are not enough. An `<a href>` must start with a prefix in `scripts/allowed-links.txt` (images still use only the host list). A prefix matches when the next character is `/`, `?`, `#` or the end, or the prefix itself ends in `/`, so `https://github.com/chiefgyk3d` allows `https://github.com/chiefgyk3d/some-repo` but not `https://github.com/chiefgyk3d-evil`. Any URL in a source (link, image or CSS `url()`) fails if it holds whitespace or a control character anywhere (leading and trailing included), a backslash, a percent-encoded dot, slash or backslash (`%2e`, `%2f`, `%5c`, any case), or a `.` or `..` path segment, and a link also fails if browser normalization (backslash to slash, percent-decoding, dot-segment removal) would change it at all. `mailto:` and `tel:` links stay refused. Every entry must be https and name a host in `allowed-hosts.txt`. Adding a link to a signature means adding its prefix to this file in the same reviewed change.
+
+## Add a person
+
+1. Add the two source files (desktop and mobile) to the repo root.
+2. Add one line to `scripts/people.txt`: `slug|Display name|desktop file|mobile file|card text`.
+3. Run `bash scripts/check-site.sh`. The smoke check reads the same file.
+
+## Content Security Policy
+
+```
+Content-Security-Policy: default-src 'none'; img-src https://raw.githubusercontent.com; style-src 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+```
+
+`style-src 'unsafe-inline'` is needed because the signature is email HTML that styles itself with inline `style` attributes. Scripts stay locked to `'self'`, with no inline script.
+
+`img-src` stays `https://raw.githubusercontent.com` only (owner decision), so preview images that JxstDev's signature loads from other hosts show as broken on this page; the signature pasted into a mail client is unchanged.
+
+## Deploy
+
+Handled in a later change.
+
+## Post-deploy smoke check
+
+`scripts/smoke-site.sh <base-url>` (or `SITE_URL`) checks a deployed site. Every page gets exactly one CSP header equal to the `_headers` policy (`SMOKE_HEADERS_FILE`, default `./_headers`), nosniff and only the `/copy.js` script, with no `javascript:` URL or `on*` handler. `/` is 200 HTML with no signature block; `/<slug>/` for each person in `scripts/people.txt` (`SMOKE_PEOPLE_FILE`) is 200 with exactly one desktop and one mobile block; `/copy.js` is served as JavaScript with nosniff; an unknown path is 404. It uses https only (http only for 127.0.0.1 and localhost) and follows no redirects. `bash scripts/test-smoke-site.sh` proves it against a local server.

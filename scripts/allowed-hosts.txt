@@ -1,0 +1,26 @@
+# Hosts the signature sources and the built pages may link to or load images from.
+# One host per line. This file is the ONLY authority: check-site.sh never adds a
+# host it finds in a source file, so a source edit cannot approve its own host.
+# Review every addition. Reviewed against the four source files on 2026-12-12.
+#
+# This list is about links and image sources inside the signatures. It is NOT the
+# page CSP: img-src there stays https://raw.githubusercontent.com only (see
+# docs/signature-page.md), so images from the other hosts do not render in the
+# preview page. Do not widen the CSP to match this list.
+raw.githubusercontent.com
+github.com
+chiefgyk3d.com
+links.chiefgyk3d.com
+social.chiefgyk3d.com
+discord.chiefgyk3d.com
+pics.chiefgyk3d.com
+cdn.masto.host
+img.icons8.com
+bsky.app
+twitch.tv
+kick.com
+www.youtube.com
+www.instagram.com
+www.threads.net
+tiktok.com
+matrix.to
