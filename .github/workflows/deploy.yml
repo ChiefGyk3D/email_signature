@@ -314,12 +314,12 @@ jobs:
 
       # Before the first Cloudflare write (creating the project, then publishing),
       # with the job's own GITHUB_TOKEN (contents: read and actions: read) and no
-      # repository file. It skips with a notice, publishes nothing and succeeds
-      # when a newer run should decide: the default branch moved past the commit
-      # this run started for, or the newest push run of ci.yml on this commit is
-      # not the run the gate chose (the commit was pushed again) or is not a
-      # success now (a later re-run is pending or failed). Both later Cloudflare
-      # steps run only when this step says skip=false. Every field read from the
+      # repository file. When the default branch moved past the commit this run
+      # started for, it skips with a notice and succeeds (the newer push run
+      # deploys). When the newest push run of ci.yml on this commit is not the run
+      # the gate chose (pushed again) or is not a success now (a later re-run is
+      # pending or failed), it fails with an error and publishes nothing. Both
+      # later Cloudflare steps run only when this step says skip=false. Every field read from the
       # API has a default, so a missing one reads as "-" and never as empty.
       - name: Skip when the branch moved or CI changed
         id: fresh
@@ -357,15 +357,16 @@ jobs:
             echo "::error title=Deploy::more ci.yml runs on this commit than one page lists; not publishing."
             exit 1
           fi
+          # Anything but "the gated run is the newest and passed" fails the job: a
+          # green run that published nothing would be a false state. Re-run Deploy
+          # once CI has settled.
           if [ "$newest_id" != "$CI_RUN_ID" ]; then
-            echo "::notice title=Deploy skipped::the newest push run of ci.yml on this commit is ${newest_id}, not run ${CI_RUN_ID} the gate passed; nothing is published here."
-            echo "skip=true" >>"$GITHUB_OUTPUT"
-            exit 0
+            echo "::error title=Deploy::the newest push run of ci.yml on this commit is ${newest_id} (${newest_conclusion}), not run ${CI_RUN_ID} the gate passed; not publishing. Re-run Deploy once CI has settled."
+            exit 1
           fi
           if [ "$newest_conclusion" != success ]; then
-            echo "::warning title=Deploy skipped::CI run $CI_RUN_ID is now '${newest_conclusion}' (it was success when the gate passed); nothing is published here."
-            echo "skip=true" >>"$GITHUB_OUTPUT"
-            exit 0
+            echo "::error title=Deploy::CI run $CI_RUN_ID is now '${newest_conclusion}' (it was success when the gate passed); not publishing."
+            exit 1
           fi
           echo "skip=false" >>"$GITHUB_OUTPUT"
 

@@ -59,10 +59,13 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    run prints a notice, publishes nothing and succeeds, because a newer push run
    deploys. It then reselects the newest push run of `ci.yml` for this commit on
    the default branch (newest by start time, then id) and requires that it is the
-   run the gate chose and a success now. A commit pushed again with a newer
-   pending or failed run, or a re-run of the chosen run that is pending or
-   failed, also prints a notice and publishes nothing. More runs on the commit
-   than one page of 100 fails the job. The project step and the publish step run
+   run the gate chose and a success now. If not (the commit was pushed again and
+   a newer run is pending, failed or passed, or the chosen run was re-run and is
+   pending or failed), the job fails with an error naming the reason and
+   publishes nothing, because a green run that published nothing would be a
+   false state; re-run Deploy once CI has settled. Only the moved branch head is
+   a green skip. More runs on the commit than one page of 100 also fails the
+   job. The project step and the publish step run
    only when this step said `skip=false`; `scripts/test-deploy-workflow.sh` fails
    if any Cloudflare-writing step comes before it or lacks that condition, and
    runs the step against a stub for each case. The job runs harden-runner in `block` mode with an explicit, unmeasured
