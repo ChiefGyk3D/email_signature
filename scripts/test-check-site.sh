@@ -180,7 +180,7 @@ expect_pass "restored after symlink"
 S="$W/src"
 mkdir -p "$S/scripts"
 cp "$ROOT"/*.html "$S/"
-cp "$ROOT/scripts/"*.sh "$ROOT/scripts/people.txt" "$ROOT/scripts/allowed-hosts.txt" "$S/scripts/"
+cp "$ROOT/scripts/"*.sh "$ROOT/scripts/people.txt" "$ROOT/scripts/allowed-hosts.txt" "$ROOT/scripts/allowed-links.txt" "$S/scripts/"
 sdist="$W/sdist"
 run_src() { DIST="$sdist" bash "$S/scripts/check-site.sh" >"$W/out" 2>&1; }
 printf '<script>alert(1)</script>\n' >>"$S/mobile_signature.html"
@@ -232,11 +232,18 @@ else echo "PASS: scheme-relative link detected ($(grep -m1 FAIL "$W/out"))"; fi
 reset_src
 printf '<a href="https://attacker.example/x">x</a>\n' >>"$S/mobile_signature.html"
 echo attacker.example >>"$S/scripts/allowed-hosts.txt"
-if run_src; then echo "PASS: a host added to allowed-hosts.txt is accepted"; else
+echo https://attacker.example/x >>"$S/scripts/allowed-links.txt"
+if run_src; then echo "PASS: a host added to allowed-hosts.txt (and its link to allowed-links.txt) is accepted"; else
     echo "FAIL: listed host rejected"
     cat "$W/out"
     fail=1
 fi
+# a host alone, without a link entry, does not approve the link
+cp "$ROOT/scripts/allowed-links.txt" "$S/scripts/allowed-links.txt"
+if run_src; then
+    echo "FAIL: a host added without a link prefix was accepted"
+    fail=1
+else echo "PASS: a listed host without a link prefix is refused ($(grep -m1 FAIL "$W/out"))"; fi
 cp "$ROOT/scripts/allowed-hosts.txt" "$S/scripts/allowed-hosts.txt"
 rm -f "$S/scripts/allowed-hosts.txt"
 if run_src; then
@@ -244,6 +251,64 @@ if run_src; then
     fail=1
 else echo "PASS: missing allowed-hosts.txt detected"; fi
 cp "$ROOT/scripts/allowed-hosts.txt" "$S/scripts/allowed-hosts.txt"
+
+# Link prefixes (scripts/allowed-links.txt): an anchor must start with a listed
+# prefix, on a path or host boundary. The host list alone is not enough.
+for el in '<a href="https://github.com/attacker/repo">x</a>' '<a href="https://github.com/chiefgyk3d-evil">x</a>' \
+    '<a href="https://github.com/chiefgyk3dX/repo">x</a>' '<a href="https://github.com/">x</a>' \
+    '<a href="https://chiefgyk3d.com.evil.example/">x</a>' '<a href="https://github.com.evil.example/chiefgyk3d">x</a>' \
+    '<a href="https://chiefgyk3d.com:8443/">x</a>' '<a href="https://github.com/chiefgyk3d/../attacker/repo">x</a>' \
+    '<a href="https://github.com/chiefgyk3d/%2e%2e/attacker/repo">x</a>' '<a href="https://github.com/chiefgyk3d/%2E%2e/attacker">x</a>' \
+    '<a href="https://github.com/chiefgyk3d/./x">x</a>' '<a href="https://github.com/chiefgyk3d%2fx">x</a>' \
+    '<a href="https://github.com/chiefgyk3d\\x">x</a>' '<a href="https://www.youtube.com/watch?v=x">x</a>' \
+    '<a href="mailto:someone@example.com">x</a>' '<a href="tel:+15555550100">x</a>'; do
+    reset_src
+    printf '%s\n' "$el" >>"$S/mobile_signature.html"
+    if run_src; then
+        echo "FAIL: planted link $el not detected"
+        fail=1
+    else echo "PASS: planted link $el detected ($(grep -m1 FAIL "$W/out"))"; fi
+done
+for el in '<a href="https://github.com/chiefgyk3d/some-repo">x</a>' '<a href="https://github.com/chiefgyk3d?tab=repositories">x</a>' \
+    '<a href="https://github.com/chiefgyk3d#readme">x</a>' '<a href="https://links.chiefgyk3d.com/socials">x</a>' \
+    '<img src="https://github.com/attacker/x.png" alt="x" width="1" height="1">'; do
+    reset_src
+    printf '%s\n' "$el" >>"$S/mobile_signature.html"
+    if run_src; then echo "PASS: $el accepted"; else
+        echo "FAIL: $el rejected"
+        cat "$W/out"
+        fail=1
+    fi
+done
+reset_src
+# a prefix added to the reviewed list is accepted; the list is the only authority
+printf '<a href="https://github.com/other-org/repo">x</a>\n' >>"$S/mobile_signature.html"
+echo "https://github.com/other-org" >>"$S/scripts/allowed-links.txt"
+if run_src; then echo "PASS: a prefix added to allowed-links.txt is accepted"; else
+    echo "FAIL: listed prefix rejected"
+    cat "$W/out"
+    fail=1
+fi
+reset_src
+for bad_list in "http://github.com/chiefgyk3d" "https://attacker.example/x" "github.com/chiefgyk3d" "https://github.com/chiefgyk3d x"; do
+    cp "$ROOT/scripts/allowed-links.txt" "$S/scripts/allowed-links.txt"
+    echo "$bad_list" >>"$S/scripts/allowed-links.txt"
+    if run_src; then
+        echo "FAIL: allowed-links.txt entry '$bad_list' not rejected"
+        fail=1
+    else echo "PASS: allowed-links.txt entry '$bad_list' rejected ($(grep -m1 FAIL "$W/out"))"; fi
+done
+: >"$S/scripts/allowed-links.txt"
+if run_src; then
+    echo "FAIL: empty allowed-links.txt not detected"
+    fail=1
+else echo "PASS: empty allowed-links.txt detected ($(grep -m1 FAIL "$W/out"))"; fi
+rm -f "$S/scripts/allowed-links.txt"
+if run_src; then
+    echo "FAIL: missing allowed-links.txt not detected"
+    fail=1
+else echo "PASS: missing allowed-links.txt detected ($(grep -m1 FAIL "$W/out"))"; fi
+cp "$ROOT/scripts/allowed-links.txt" "$S/scripts/allowed-links.txt"
 
 # Element and attribute allowlist for source signatures.
 for el in '<meta http-equiv="refresh" content="0;url=https://attacker.example/">' '<base href="https://attacker.example/">' \
@@ -308,8 +373,8 @@ if run_src; then
 else echo "PASS: stray < in an attribute detected ($(grep -m1 FAIL "$W/out"))"; fi
 # Balanced markup: every start tag closed, every end tag matching the innermost
 # open element, no nesting a browser would rewrite.
-for el in '<a href="https://github.com/ChiefGyk3D">x' '<style>p{color:red}' '<p><b>x</p></b>' '</div>' '</p>' '</br>' \
-    '<a href="https://github.com/ChiefGyk3D"><a href="https://github.com/ChiefGyk3D">x</a></a>' \
+for el in '<a href="https://github.com/chiefgyk3d">x' '<style>p{color:red}' '<p><b>x</p></b>' '</div>' '</p>' '</br>' \
+    '<a href="https://github.com/chiefgyk3d"><a href="https://github.com/chiefgyk3d">x</a></a>' \
     '<p>x<p>y</p></p>' '<p>x<ul><li>y</li></ul></p>' '<ul><li>a<li>b</li></li></ul>' '<table><tr><td>a<td>b</td></td></tr></table>' \
     '<b><i>x</b></i>' '<span>x' '<div><span>x</div></span>'; do
     reset_src

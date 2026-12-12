@@ -90,7 +90,7 @@ verdict() { # job out rc -> 0 when the script found every file it needs
 required() {
     case "$1" in
         gate) echo "scripts/wait-for-ci-green.sh" ;;
-        verify | deploy) echo "/scripts/check-site.sh /scripts/site-manifest.sh /scripts/people.txt /scripts/allowed-hosts.txt /*signature.html" ;;
+        verify | deploy) echo "/scripts/check-site.sh /scripts/site-manifest.sh /scripts/people.txt /scripts/allowed-hosts.txt /scripts/allowed-links.txt /*signature.html" ;;
         smoke) echo "/scripts/smoke-site.sh /scripts/site-manifest.sh /scripts/people.txt" ;;
     esac
 }

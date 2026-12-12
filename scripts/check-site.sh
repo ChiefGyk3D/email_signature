@@ -55,6 +55,41 @@ else:
     if not allowed:
         errs.append("scripts/allowed-hosts.txt lists no host")
 
+# Link prefixes: the reviewed list of URL prefixes an <a href> may start with.
+# Hosts alone allow any path on an allowed host (github.com/attacker/repo); this
+# file narrows links to the intended accounts and pages. Images keep the host list.
+links = []
+al_file = root / "scripts" / "allowed-links.txt"
+if not al_file.is_file():
+    errs.append("missing scripts/allowed-links.txt")
+else:
+    for l in al_file.read_text().splitlines():
+        l = l.strip()
+        if not l or l.startswith("#"):
+            continue
+        m = HTTPS.match(l)
+        if not m or CTRL.search(l) or "\\" in l:
+            errs.append("scripts/allowed-links.txt: %r is not a plain https URL prefix" % l[:60])
+        elif m.group(1).lower() not in allowed:
+            errs.append("scripts/allowed-links.txt: host of %r is not in allowed-hosts.txt" % l[:60])
+        else:
+            links.append(l)
+    if not links:
+        errs.append("scripts/allowed-links.txt lists no link")
+
+ENCODED_DOT_SLASH = re.compile(r"%(2e|2f|5c)", re.I)
+
+def link_problem(v):
+    """Why this anchor URL is not on the reviewed list, or None. v is already a plain https URL on an allowed host."""
+    v = v.strip()
+    path = re.split(r"[?#]", v, maxsplit=1)[0].split("/")[3:]
+    if ENCODED_DOT_SLASH.search(v) or any(seg in (".", "..") for seg in path):
+        return "link %s holds a dot segment or an encoded dot, slash or backslash" % v[:60]
+    for pre in links:
+        if v.startswith(pre) and (pre.endswith("/") or len(v) == len(pre) or v[len(pre)] in "/?#"):
+            return None
+    return "link %s is not under any prefix in scripts/allowed-links.txt" % v[:60]
+
 def url_problem(k, v, relative_ok):
     """Why this src/href value is not acceptable, or None."""
     squeezed = CTRL.sub("", v)
@@ -172,6 +207,8 @@ class Allow(HTMLParser):
                 s.bad("attribute %s holds a script or data URL" % k)
             elif k in ("src", "href"):
                 p = url_problem(k, v, False)
+                if not p and k == "href":
+                    p = link_problem(v)
                 if p:
                     s.bad(p)
             elif k == "style":

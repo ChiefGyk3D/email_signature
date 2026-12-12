@@ -1,0 +1,27 @@
+# URL prefixes the <a href> links in the signature sources may use. One per line.
+# This file is the ONLY authority for links (allowed-hosts.txt still governs
+# image sources): check-site.sh never adds a URL it finds in a source file, so a
+# source edit cannot approve its own link. Review every addition.
+#
+# A link matches an entry when it starts with it AND the next character is a
+# path or host boundary (/ ? # or the end), or the entry itself ends in /.
+# https://github.com/chiefgyk3d matches https://github.com/chiefgyk3d/repo but
+# not https://github.com/chiefgyk3d-evil. Entries must be https and name a host
+# listed in allowed-hosts.txt. A link may not hold a "." or ".." path segment or
+# an encoded dot, slash or backslash. mailto: and tel: stay refused.
+# Seeded 2026-12-12 from the four signature source files; nothing else added.
+https://bsky.app/profile/chiefgyk3d.com
+https://chiefgyk3d.com
+https://discord.chiefgyk3d.com
+https://github.com/chiefgyk3d
+https://kick.com/chiefgyk3d
+https://links.chiefgyk3d.com/mediakit
+https://links.chiefgyk3d.com/socials
+https://matrix.to/#/#renegade-penguin:chiefgyk3d.com
+https://pics.chiefgyk3d.com/ChiefGyk3D
+https://social.chiefgyk3d.com/@chiefgyk3d
+https://tiktok.com/@chiefgyk3d
+https://twitch.tv/chiefgyk3d
+https://www.instagram.com/chiefgyk3d/
+https://www.threads.net/@chiefgyk3d
+https://www.youtube.com/channel/UCvFY4KyqVBuYd7JAl3NRyiQ

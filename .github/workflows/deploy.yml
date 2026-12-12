@@ -92,13 +92,14 @@ jobs:
         with:
           persist-credentials: false
           # Every file check-site.sh reads: the manifest script, the people list,
-          # the reviewed host list and the signature sources it compares to.
+          # the reviewed host and link lists and the signature sources it compares to.
           # scripts/test-sparse-checkout.sh fails if one is missing here.
           sparse-checkout: |
             /scripts/check-site.sh
             /scripts/site-manifest.sh
             /scripts/people.txt
             /scripts/allowed-hosts.txt
+            /scripts/allowed-links.txt
             /*signature.html
           sparse-checkout-cone-mode: false
 
@@ -170,6 +171,7 @@ jobs:
             /scripts/site-manifest.sh
             /scripts/people.txt
             /scripts/allowed-hosts.txt
+            /scripts/allowed-links.txt
             /*signature.html
           sparse-checkout-cone-mode: false
 

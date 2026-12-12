@@ -18,7 +18,13 @@ bash scripts/check-site.sh       # builds, then checks every page against its so
 bash scripts/test-check-site.sh  # proves the check fails on planted defects
 ```
 
-The check fails if a source file uses an element or attribute outside an allowlist (no `meta`, `base`, `link`, frames, forms, `svg`, scripts or `on*` attributes), links to a host not in `scripts/allowed-hosts.txt`, or holds a `<style>` block while the CSP lacks `style-src 'unsafe-inline'`. CSS may use `@media` and plain-word comments between rules; escapes, other at-rules and URL-taking functions fail. A `<style>` block is allowed by today's CSP and reported as a NOTE (Outlook mobile may strip it).
+The check fails if a source file uses an element or attribute outside an allowlist (no `meta`, `base`, `link`, frames, forms, `svg`, scripts or `on*` attributes), links to a host not in `scripts/allowed-hosts.txt`, holds a `<style>` block while the CSP lacks `style-src 'unsafe-inline'`. CSS may use `@media` and plain-word comments between rules; escapes, other at-rules and URL-taking functions fail. A `<style>` block is allowed by today's CSP and reported as a NOTE (Outlook mobile may strip it).
+
+Three more rules apply:
+
+- Markup must be balanced. The source parser keeps a stack of open elements: a void element (`br`, `hr`, `img`) needs no end tag, every other start tag must be closed, an end tag must match the innermost open element, and anything still open at the end fails. `<a>` may not nest, and a `<p>`, `<li>`, `<td>` or `<tr>` start that a browser would close or move on its own fails, so the DOM a browser builds is the tree the check saw.
+- Each built page is parsed whole: every element closes in order, both Copy buttons and the `/copy.js` script sit outside every signature region, and the region markers (`<div id="signature-K">` and `</div><!--/signature-K-->`) pair up exactly once per signature.
+- Link hosts are not enough. An `<a href>` must start with a prefix in `scripts/allowed-links.txt` (images still use only the host list). A prefix matches when the next character is `/`, `?`, `#` or the end, or the prefix itself ends in `/`, so `https://github.com/chiefgyk3d` allows `https://github.com/chiefgyk3d/some-repo` but not `https://github.com/chiefgyk3d-evil`. A link with a `.` or `..` path segment or an encoded dot, slash or backslash fails. `mailto:` and `tel:` links stay refused. Every entry must be https and name a host in `allowed-hosts.txt`. Adding a link to a signature means adding its prefix to this file in the same reviewed change.
 
 ## Add a person
 
