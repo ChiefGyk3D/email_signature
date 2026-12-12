@@ -13,9 +13,7 @@ if [ "$len" -gt "$limit" ]; then
   echo "error: server_signature.html is $len characters, limit is $limit (Exchange allows 5000)" >&2
   exit 1
 fi
-marker="Moshe aka ChiefGyk3D"
-case "$html" in *"$marker"*) ;; *) echo "error: marker text missing from the HTML" >&2; exit 1;; esac
 # PowerShell single-quoted strings: double every single quote.
 esc="${html//\'/\'\'}"
 echo "# HTML length: $len characters (limit $limit)" >&2
-printf "New-TransportRule -Name 'Signature' -From '%s' -ApplyHtmlDisclaimerText '%s' -ApplyHtmlDisclaimerLocation Append -ApplyHtmlDisclaimerFallbackAction Ignore -ExceptIfSubjectOrBodyContainsWords '%s'\n" "$sender" "$esc" "$marker"
+printf "New-TransportRule -Name 'Signature' -From '%s' -ApplyHtmlDisclaimerText '%s' -ApplyHtmlDisclaimerLocation Append -ApplyHtmlDisclaimerFallbackAction Ignore\n" "$sender" "$esc"

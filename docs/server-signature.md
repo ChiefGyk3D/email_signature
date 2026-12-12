@@ -2,8 +2,6 @@
 
 `server_signature.html` is a compact copy of `signature.html` for an Exchange Online mail flow rule. It has no `<style>` block, no media queries, no comments and no mobile line; all CSS is inline. It is under 4800 characters, because the rule's HTML limit is 5000 characters including tags.
 
-The unique marker text is the visible name line `Moshe aka ChiefGyk3D`. The rule uses it to skip messages that already carry the signature, so do not repeat that text anywhere else in your mail.
-
 ## Apply it
 
 1. Connect: `Connect-ExchangeOnline`
@@ -16,18 +14,29 @@ The unique marker text is the visible name line `Moshe aka ChiefGyk3D`. The rule
    It prints, with the HTML escaped for a PowerShell single-quoted string, and exits non-zero if the file is over 4800 characters:
 
    ```powershell
-   New-TransportRule -Name 'Signature' -From 'user@example.com' -ApplyHtmlDisclaimerText '<contents of server_signature.html>' -ApplyHtmlDisclaimerLocation Append -ApplyHtmlDisclaimerFallbackAction Ignore -ExceptIfSubjectOrBodyContainsWords 'Moshe aka ChiefGyk3D'
+   New-TransportRule -Name 'Signature' -From 'user@example.com' -ApplyHtmlDisclaimerText '<contents of server_signature.html>' -ApplyHtmlDisclaimerLocation Append -ApplyHtmlDisclaimerFallbackAction Ignore
    ```
 
-3. Test first: in the admin portal open Mail flow > Rules, edit the rule (Apply disclaimers), set Rule mode to Test without Policy Tips, send yourself mail, and check it. Then switch the rule to Enforce.
+3. **A new rule is created disabled.** In Mail flow > Rules, flip the rule's Status toggle to Enabled, or nothing is added.
 4. To update the HTML later, run `Set-TransportRule -Identity 'Signature' -ApplyHtmlDisclaimerText '<new HTML>'`.
+
+## Apply it without PowerShell (Exchange admin center)
+
+1. Open `admin.exchange.microsoft.com`, then Mail flow > Rules > Add a rule > Create a new rule.
+2. Name it `Signature`. Apply this rule if: The sender, is this person (your sending address).
+3. Do the following: Apply a disclaimer to the message, append, Enter text. Paste the raw contents of `server_signature.html` (one long line is intended: it keeps the HTML under the 5000-character limit). Fallback action: Ignore.
+4. Do not add an "Except if" rule on the signature text. A reply quotes your earlier signed message, so that exception skips the signature on replies (seen 2026-12-12).
+5. On the Next page, leave the rule mode on Enforce, save, then turn the rule's Status toggle to Enabled.
+6. Wait a few minutes and send a fresh message to a second address you control.
+
+Observed 2026-12-12: nothing was added until the rule was enabled, and it worked after that. Whether Test without Policy Tips applies the disclaimer is unconfirmed; to be safe, use Enforce for the first test (the rule only matches your sender).
 
 ## Verified (Microsoft Learn, read 2026-12-10)
 
 - The disclaimer HTML is limited to 5000 characters including tags.
 - HTML, inline CSS and IMG tags are supported.
 - `-From` scopes the rule to a sender.
-- An exception on unique text in the message (`-ExceptIfSubjectOrBodyContainsWords`) prevents a double signature.
+- An exception on text in the message (`-ExceptIfSubjectOrBodyContainsWords`) skips matching messages. That also skips replies that quote your old signature, so this setup does not use one.
 
 ## Not verified
 
@@ -40,12 +49,12 @@ The unique marker text is the visible name line `Moshe aka ChiefGyk3D`. The rule
 
 Work through this checklist in order. Use a second address you control (for example `test@example.com`) as the recipient.
 
-1. Create the rule in Test mode (Test without Policy Tips) first, as described above.
+1. Create the rule, set it to Enforce, and make sure it is Enabled. The rule only matches your own sender address, so enforcing is low risk.
 2. Send a test from Outlook mobile to the second address, with the mobile app's own signature box cleared. Confirm the compact signature appears once.
 3. Send a test from Thunderbird with the OWL add-on, with Thunderbird's own signature for that account turned off. Confirm the same result.
-4. Reply to a test message and confirm the signature is not stacked a second time on the reply.
+4. Reply to a test message and confirm the signature appears once, at the bottom below the quoted thread. Older signatures in the quoted text are expected.
 5. Look in Sent Items and note whether the signature shows. Microsoft does not document this, so expect that it may not.
 6. View the received message in a light-mode client and in a dark-mode client. Confirm the card is readable in both.
-7. Only then switch the rule to Enforce.
+7. If any step fails, disable the rule with the Status toggle and note what you saw.
 
 Untested assumptions: how the OWL add-on behaves with this rule, and what Sent Items shows, are both untested assumptions. This checklist is how to confirm them. Record what you see before you enforce.
