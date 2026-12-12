@@ -60,6 +60,12 @@ jobs:
         run: bash scripts/check-site.sh
       - name: Test the site checker
         run: bash scripts/test-check-site.sh
+      - name: Test the Pages project helper
+        run: bash scripts/test-ensure-pages-project.sh
+      - name: Test the CI wait helper
+        run: bash scripts/test-wait-for-ci-green.sh
+      - name: Test the site smoke check
+        run: bash scripts/test-smoke-site.sh
       - name: Upload the built site
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
