@@ -104,6 +104,7 @@ jobs:
             /scripts/people.txt
             /scripts/allowed-hosts.txt
             /scripts/allowed-links.txt
+            /scripts/allowed-images.txt
             /*signature.html
           sparse-checkout-cone-mode: false
 

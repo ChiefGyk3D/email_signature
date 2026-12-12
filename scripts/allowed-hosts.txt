@@ -3,7 +3,8 @@
 # host it finds in a source file, so a source edit cannot approve its own host.
 # Review every addition. Reviewed against the four source files on 2026-12-12.
 #
-# This list is about links and image sources inside the signatures. It is NOT the
+# This list only names hosts; the exact links and images are in allowed-links.txt and
+# allowed-images.txt. It is about links and image sources inside the signatures. It is NOT the
 # page CSP: img-src there stays https://raw.githubusercontent.com only (see
 # docs/signature-page.md), so images from the other hosts do not render in the
 # preview page. Do not widen the CSP to match this list.

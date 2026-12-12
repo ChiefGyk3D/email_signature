@@ -56,27 +56,33 @@ else:
     if not allowed:
         errs.append("scripts/allowed-hosts.txt lists no host")
 
-# Link prefixes: the reviewed list of URL prefixes an <a href> may start with.
-# Hosts alone allow any path on an allowed host (github.com/attacker/repo); this
-# file narrows links to the intended accounts and pages. Images keep the host list.
-links = []
-al_file = root / "scripts" / "allowed-links.txt"
-if not al_file.is_file():
-    errs.append("missing scripts/allowed-links.txt")
-else:
-    for l in al_file.read_text().splitlines():
+# Reviewed URL prefix lists. Hosts alone allow any path on an allowed host
+# (github.com/attacker/repo); allowed-links.txt narrows <a href> links and
+# allowed-images.txt narrows <img src> and CSS url() values to the intended pages.
+def load_prefixes(name):
+    out = []
+    f = root / "scripts" / name
+    if not f.is_file():
+        errs.append("missing scripts/" + name)
+        return out
+    for l in f.read_text().splitlines():
         l = l.strip()
         if not l or l.startswith("#"):
             continue
         m = HTTPS.match(l)
         if not m or CTRL.search(l) or "\\" in l:
-            errs.append("scripts/allowed-links.txt: %r is not a plain https URL prefix" % l[:60])
+            errs.append("scripts/%s: %r is not a plain https URL prefix" % (name, l[:60]))
         elif m.group(1).lower() not in allowed:
-            errs.append("scripts/allowed-links.txt: host of %r is not in allowed-hosts.txt" % l[:60])
+            errs.append("scripts/%s: host of %r is not in allowed-hosts.txt" % (name, l[:60]))
         else:
-            links.append(l)
-    if not links:
-        errs.append("scripts/allowed-links.txt lists no link")
+            p = normalization_problem("scripts/" + name + " entry", l)
+            if p:
+                errs.append(p)
+            else:
+                out.append(l)
+    if not out:
+        errs.append("scripts/%s lists no URL" % name)
+    return out
 
 ENCODED_DOT_SLASH = re.compile(r"%(2e|2f|5c)", re.I)
 
@@ -106,15 +112,24 @@ def normalization_problem(what, v):
         return "%s URL %s is changed by browser normalization" % (what, v[:60])
     return None
 
-def link_problem(v):
-    """Why this anchor URL is not on the reviewed list, or None. v is already a plain https URL on an allowed host."""
-    p = normalization_problem("link", v)
+def prefix_problem(what, v, prefixes, listname):
+    """Why this URL is not on the reviewed list, or None. v is already a plain https URL on an allowed host."""
+    p = normalization_problem(what, v)
     if p:
         return p
-    for pre in links:
+    for pre in prefixes:
         if v.startswith(pre) and (pre.endswith("/") or len(v) == len(pre) or v[len(pre)] in "/?#"):
             return None
-    return "link %s is not under any prefix in scripts/allowed-links.txt" % v[:60]
+    return "%s %s is not under any prefix in scripts/%s" % (what, v[:60], listname)
+
+def link_problem(v):
+    return prefix_problem("link", v, links, "allowed-links.txt")
+
+def image_problem(what, v):
+    return prefix_problem(what, v, images, "allowed-images.txt")
+
+links = load_prefixes("allowed-links.txt")
+images = load_prefixes("allowed-images.txt")
 
 def url_problem(k, v, relative_ok):
     """Why this src/href value is not acceptable, or None."""
@@ -161,7 +176,7 @@ def style_problem(text):
         if re.match(r"\s*[a-z][a-z0-9+.-]*:|\s*//", q, re.I):
             urls.append(q)
     for u in urls:
-        p = url_problem("css url", u, False)
+        p = url_problem("css url", u, False) or image_problem("css url", u)
         if p:
             return p
     return None
@@ -234,6 +249,8 @@ class Allow(HTMLParser):
                 p = url_problem(k, v, False)
                 if not p and k == "href":
                     p = link_problem(v)
+                if not p and k == "src":
+                    p = image_problem("src", v)
                 if p:
                     s.bad(p)
             elif k == "style":

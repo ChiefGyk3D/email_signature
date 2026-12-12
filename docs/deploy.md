@@ -21,7 +21,8 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    `copy.js`, `_headers` and `<slug>/index.html` for each person in `scripts/people.txt`,
    with no other file, directory or symlink. Then it checks hosts against
    `scripts/allowed-hosts.txt`, anchor links against the prefixes in
-   `scripts/allowed-links.txt`, and the signatures against an element and
+   `scripts/allowed-links.txt`, image sources and CSS `url()` values against
+   `scripts/allowed-images.txt`, and the signatures against an element and
    attribute allowlist and balanced-markup rules, and uploads the result as
    `site-verified`. It also outputs the expected file list and one sha256 over
    the sorted per-file digests of the verified directory. No credentials.
