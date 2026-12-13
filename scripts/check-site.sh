@@ -35,6 +35,16 @@ csp_lines = [l for l in hdr if l.strip().lower().startswith("content-security-po
 if len(csp_lines) != 1:
     errs.append("_headers must have exactly one Content-Security-Policy line")
 csp = csp_lines[0] if csp_lines else ""
+# /copy.js must revalidate on every load (a path rule adds to the /* rule, so it
+# carries only Cache-Control; the CSP stays in the /* rule, once).
+blocks, cur = {}, None
+for l in hdr:
+    if l.strip() and not l[0].isspace():
+        cur = l.strip(); blocks[cur] = []
+    elif cur is not None and l.strip():
+        blocks[cur].append(l.strip().lower())
+if "no-cache" not in " ".join(h.split(":", 1)[1] for h in blocks.get("/copy.js", []) if h.startswith("cache-control:")):
+    errs.append("_headers must have a /copy.js rule with Cache-Control: no-cache")
 style_ok = "style-src 'unsafe-inline'" in csp
 
 URL_ANY = re.compile(r"^[a-z][a-z0-9+.-]*:|^//|\\", re.I)

@@ -107,7 +107,7 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
 4. `smoke` runs only when `deploy` published. It runs
    `scripts/smoke-site.sh https://signature.chiefgyk3d.app site` with the
    downloaded artifact. Every page and `copy.js` served must match the
-   artifact's sha256; the CSP and `X-Content-Type-Options: nosniff` of each
+   artifact's sha256; `/copy.js` must also carry `Cache-Control: no-cache`; the CSP and `X-Content-Type-Options: nosniff` of each
    page, `copy.js` and the 404 for an unknown path must match the artifact's
    `_headers`, and the 404 body must be the artifact's `404.html` byte for byte
    (Cloudflare Pages serves a root `404.html` with status 404 for an unknown path). No credentials.
