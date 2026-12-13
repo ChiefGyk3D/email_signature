@@ -63,6 +63,8 @@ jobs:
         run: bash scripts/test-check-site.sh
       - name: Test the site file manifest
         run: bash scripts/test-site-manifest.sh
+      - name: Test the server signature generator
+        run: bash scripts/test-make-server-signature.sh
       - name: Test the CI wait helper
         run: bash scripts/test-wait-for-ci-green.sh
       - name: Test the site smoke check

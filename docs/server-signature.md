@@ -2,6 +2,19 @@
 
 `server_signature.html` is a compact copy of `signature.html` for an Exchange Online mail flow rule. It has no `<style>` block, no media queries, no comments and no mobile line; all CSS is inline. It is under 4800 characters, because the rule's HTML limit is 5000 characters including tags.
 
+## Generated from the mobile layout
+
+The rule appends the signature only for mobile and other non-desktop senders, so the server signature carries the mobile layout. It is generated, not edited by hand:
+
+```bash
+scripts/make-server-signature.sh mobile_signature.html server_signature.html
+scripts/make-server-signature.sh jxstdev_mobile_signature.html jxstdev_server_signature.html
+```
+
+The script removes only line breaks and the whitespace between tags, leaves text content alone, and refuses output over 4800 characters (Exchange allows 5000). Print the rule command for the second person with `scripts/make-rule-command.sh user@example.com jxstdev_server_signature.html`.
+
+Thunderbird and Betterbird exception (header strings unverified until tested on real messages): the rule should not apply when the User-Agent header matches `Thunderbird|Betterbird`, because those desktop clients add their own signature. Unverified: the header name, the exact header value Thunderbird and Betterbird send through the Exchange route, and that the rule's header-matches condition sees it.
+
 ## Apply it
 
 1. Connect: `Connect-ExchangeOnline`
