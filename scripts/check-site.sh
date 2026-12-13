@@ -424,6 +424,28 @@ for name, page in pages.items():
     if page.count(b'<script') != 1 or page.count(b'<script src="/copy.js" defer></script>') != 1:
         errs.append("%s: want exactly the one /copy.js script" % name)
 
+# Every <img src> host on every built page must be named in the page CSP img-src,
+# otherwise the browser shows the image as alt text.
+csp_img = set()
+for d in csp.split(";"):
+    t = d.strip().split()
+    if t and t[0].lower() == "img-src":
+        csp_img = set(x.lower() for x in t[1:])
+class ImgHosts(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.srcs = []
+    def handle_starttag(self, tag, attrs):
+        if tag == "img":
+            self.srcs.append(dict(attrs).get("src") or "")
+for name, page in pages.items():
+    ih = ImgHosts(); ih.feed(page.decode("utf-8"))
+    for src in ih.srcs:
+        m = HTTPS.match(src)
+        origin = "https://" + m.group(1).lower() if m else ""
+        if origin not in csp_img:
+            errs.append("%s: <img src> host %s is not in the CSP img-src" % (name, (m.group(1) if m else src[:60])))
+
 # The 404 page: parsed whole like the others, but plain. No script of any kind,
 # no signature region or Copy control, and a way back to the landing page.
 q = Q(); q.feed(nf.decode("utf-8"))

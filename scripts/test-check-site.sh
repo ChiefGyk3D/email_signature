@@ -56,6 +56,16 @@ for PG in index.html chiefgyk3d/index.html jxstdev/index.html; do
     expect_pass "restored after javascript: URL"
 done
 
+# an image host missing from the CSP img-src must fail, naming the page and host
+sed -i 's# https://img.icons8.com##' "$DIST/_headers"
+expect_fail "img host icons8 removed from CSP img-src"
+grep -q 'jxstdev/index.html: <img src> host img.icons8.com' "$W/out" || {
+    echo "FAIL: img-src failure did not name page and host"
+    fail=1
+}
+rebuild
+expect_pass "restored after img-src removal"
+
 sed -i '/Content-Security-Policy/d' "$DIST/_headers"
 expect_fail "missing CSP"
 rebuild
