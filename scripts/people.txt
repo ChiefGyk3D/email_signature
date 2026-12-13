@@ -1,4 +1,5 @@
 # One line per person: slug|Display name|desktop source file|mobile source file|short card text
 # The slug becomes the page path (/slug/). Source files live in the repo root.
+# Optional sixth field "light" flags a light signature: the page shows it in a gray (#D9D9D9) preview box. The box is not part of the copied HTML.
 chiefgyk3d|ChiefGyk3D (Moshe)|signature.html|mobile_signature.html|Dark card with the Renegade Tux mascot and social icons.
-jxstdev|JxstDev (Derek)|jxstdev_signature.html|jxstdev_mobile_signature.html|Signature with social links, desktop and mobile versions.
+jxstdev|JxstDev (Derek)|jxstdev_signature.html|jxstdev_mobile_signature.html|Signature with social links, desktop and mobile versions.|light

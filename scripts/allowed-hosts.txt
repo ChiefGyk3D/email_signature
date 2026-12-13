@@ -4,10 +4,8 @@
 # Review every addition. Reviewed against the four source files on 2026-12-12.
 #
 # This list only names hosts; the exact links and images are in allowed-links.txt and
-# allowed-images.txt. It is about links and image sources inside the signatures. It is NOT the
-# page CSP: img-src there stays https://raw.githubusercontent.com only (see
-# docs/signature-page.md), so images from the other hosts do not render in the
-# preview page. Do not widen the CSP to match this list.
+# allowed-images.txt. The page CSP img-src (scripts/build-site.sh) must name every image host
+# used by a built page; check-site.sh fails when one is missing.
 raw.githubusercontent.com
 github.com
 chiefgyk3d.com
@@ -15,8 +13,6 @@ links.chiefgyk3d.com
 social.chiefgyk3d.com
 discord.chiefgyk3d.com
 pics.chiefgyk3d.com
-cdn.masto.host
-img.icons8.com
 bsky.app
 twitch.tv
 kick.com

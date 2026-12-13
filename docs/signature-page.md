@@ -27,7 +27,7 @@ Three more rules apply:
 - Each built page is parsed whole: every element closes in order, both Copy buttons and the `/copy.js` script sit outside every signature region, and the region markers (`<div id="signature-K">` and `</div><!--/signature-K-->`) pair up exactly once per signature.
 - `404.html` is parsed the same way but is plain: it must hold no `<script` at all, no `id="signature..."`, `data-copy-target` or `<button`, and a link back to `/`. The file set (`scripts/site-manifest.sh`) requires it: a build without it, or with any other extra file, fails.
 - Link hosts are not enough. An `<a href>` must start with a prefix in `scripts/allowed-links.txt` (images use `scripts/allowed-images.txt`). A prefix matches when the next character is `/`, `?`, `#` or the end, or the prefix itself ends in `/`, so `https://github.com/chiefgyk3d` allows `https://github.com/chiefgyk3d/some-repo` but not `https://github.com/chiefgyk3d-evil`. Any URL in a source (link, image or CSS `url()`) fails if it holds whitespace or a control character anywhere (leading and trailing included), a backslash, a percent-encoded dot, slash or backslash (`%2e`, `%2f`, `%5c`, any case), or a `.` or `..` path segment, and a link also fails if browser normalization (backslash to slash, percent-decoding, dot-segment removal) would change it at all. `mailto:` and `tel:` links stay refused. Every entry must be https and name a host in `allowed-hosts.txt`. Adding a link to a signature means adding its prefix to this file in the same reviewed change.
-- Images are stricter than links. An `<img src>` and every CSS `url()` must EQUAL an entry in `scripts/allowed-images.txt` exactly (no query string, fragment or extra path; same normalization rules, https URLs on a host in `allowed-hosts.txt`). The file lists each image the signatures use as one exact URL, so another path on an allowed host is refused. Adding an image to a signature means adding its URL to this file in the same reviewed change. The page CSP `img-src` is unchanged.
+- Images are stricter than links. An `<img src>` and every CSS `url()` must EQUAL an entry in `scripts/allowed-images.txt` exactly (no query string, fragment or extra path; same normalization rules, https URLs on a host in `allowed-hosts.txt`). The file lists each image the signatures use as one exact URL, so another path on an allowed host is refused. Adding an image to a signature means adding its URL to this file in the same reviewed change. The page CSP `img-src` must name every host in this file.
 
 ## Add a person
 
@@ -43,7 +43,9 @@ Content-Security-Policy: default-src 'none'; img-src https://raw.githubuserconte
 
 `style-src 'unsafe-inline'` is needed because the signature is email HTML that styles itself with inline `style` attributes. Scripts stay locked to `'self'`, with no inline script.
 
-`img-src` stays `https://raw.githubusercontent.com` only (owner decision), so preview images that JxstDev's signature loads from other hosts show as broken on this page; the signature pasted into a mail client is unchanged.
+`img-src` is `https://raw.githubusercontent.com` only (owner decision). Every signature image is served from this repo's raw host (`icons/` and `assets/`), so the preview page shows all of them. `scripts/check-site.sh` fails when any built page has an `<img src>` host that is missing from the page CSP `img-src`, so an image can no longer silently show as alt text. Exact image URLs stay limited by `scripts/allowed-images.txt`. JxstDev's copies of the third-party icons are documented in `docs/jxstdev-assets.md`.
+
+A person can be flagged as a light signature with a sixth field `light` in `scripts/people.txt`. Their signature blocks are wrapped in a preview box (background `#D9D9D9`, padding 16px, border radius 8px) on the dark page. The box wraps the `<div id="signature-...">` from outside, so `copy.js` copies only the signature itself.
 
 ## Deploy
 

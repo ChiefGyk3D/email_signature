@@ -22,9 +22,12 @@ for line in people_file.read_text().splitlines():
     if not line.strip() or line.lstrip().startswith("#"):
         continue
     f = line.split("|")
-    if len(f) != 5 or not re.fullmatch(r"[a-z0-9-]+", f[0]):
+    if len(f) not in (5, 6) or not re.fullmatch(r"[a-z0-9-]+", f[0]):
         sys.exit("bad people line: %r" % line)
-    people.append(dict(slug=f[0], name=f[1], desktop=f[2], mobile=f[3], blurb=f[4]))
+    # optional 6th field: the word "light" flags a light signature, shown in a gray preview box
+    if len(f) == 6 and f[5] != "light":
+        sys.exit("bad people line (sixth field must be 'light' or absent): %r" % line)
+    people.append(dict(slug=f[0], name=f[1], desktop=f[2], mobile=f[3], blurb=f[4], light=len(f) == 6))
 if not people:
     sys.exit("no people in %s" % people_file)
 
@@ -44,6 +47,7 @@ CSS = """
   .btn:focus-visible, .copy:focus-visible, a:focus-visible { outline: 3px solid #FFFFFF; outline-offset: 3px; }
   .status { min-height: 28px; margin: 0 0 20px; color: #FBB03B; font-weight: bold; }
   #signature-desktop, #signature-mobile { overflow-x: auto; padding: 4px 0; }
+  .light-preview { background: #D9D9D9; padding: 16px; border-radius: 8px; margin: 0 0 20px; }
   .note { margin: 0 0 20px; }
   .back { display: inline-block; min-height: 56px; line-height: 56px; margin: 0 0 8px; }
 """
@@ -96,8 +100,12 @@ def block(kind, label, src, p):
     head = ('<h2>%s signature</h2>\n'
             '<button type="button" class="copy" data-copy-target="signature-%s" data-status-target="status-%s">Copy %s signature</button>\n'
             '<p class="status" id="status-%s" role="status" aria-live="polite"></p>\n'
-            '<div id="signature-%s">' % (label, kind, kind, kind, kind, kind))
-    return head.encode() + sig + ('</div><!--/signature-%s-->\n' % kind).encode()
+            % (label, kind, kind, kind, kind))
+    # The light preview box wraps the signature div from outside: copy.js reads only
+    # the inner #signature-K div, so the box is never copied.
+    open_box, close_box = ('<div class="light-preview">', '</div>') if p["light"] else ("", "")
+    return ((head + open_box + '<div id="signature-%s">' % kind).encode() + sig
+            + ('</div><!--/signature-%s-->%s\n' % (kind, close_box)).encode())
 
 for p in people:
     pre = ('<a class="back" href="/">All people</a>\n<h1>%s</h1>\n'

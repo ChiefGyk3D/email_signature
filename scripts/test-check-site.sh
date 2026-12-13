@@ -56,6 +56,16 @@ for PG in index.html chiefgyk3d/index.html jxstdev/index.html; do
     expect_pass "restored after javascript: URL"
 done
 
+# an image host missing from the CSP img-src must fail, naming the page and host
+sed -i 's#img-src https://raw.githubusercontent.com#img-src https://img.example#' "$DIST/_headers"
+expect_fail "img host raw.githubusercontent.com removed from CSP img-src"
+grep -q 'jxstdev/index.html: <img src> host raw.githubusercontent.com' "$W/out" || {
+    echo "FAIL: img-src failure did not name page and host"
+    fail=1
+}
+rebuild
+expect_pass "restored after img-src removal"
+
 sed -i '/Content-Security-Policy/d' "$DIST/_headers"
 expect_fail "missing CSP"
 rebuild
@@ -361,18 +371,18 @@ cp "$ROOT/scripts/allowed-links.txt" "$S/scripts/allowed-links.txt"
 # start with a listed prefix, on the same boundary rule as the link list. The
 # host list alone would allow any path on an allowed host.
 RAW=https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/discord.png
-ICO=https://img.icons8.com/color/24/000000/tiktok.png
+ICO=https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/tiktok.png
 for el in '<img src="https://raw.githubusercontent.com/attacker/repo/main/x.png" alt="x" width="1" height="1">' \
     '<img src="https://github.com/attacker/x.png" alt="x" width="1" height="1">' \
-    '<img src="https://img.icons8.com/color/24/other.png" alt="x" width="1" height="1">' \
-    '<img src="https://img.icons8.com/" alt="x" width="1" height="1">' \
+    '<img src="https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/other.png" alt="x" width="1" height="1">' \
+    '<img src="https://raw.githubusercontent.com/" alt="x" width="1" height="1">' \
     "<img src=\"$RAW?v=2\" alt=\"x\" width=\"1\" height=\"1\">" "<img src=\"$RAW#x\" alt=\"x\" width=\"1\" height=\"1\">" \
     "<img src=\"$RAW/x\" alt=\"x\" width=\"1\" height=\"1\">" "<p style=\"background:url($RAW?v=2)\">x</p>" \
     "<img src=\"${RAW}X\" alt=\"x\" width=\"1\" height=\"1\">" "<img src=\"${RAW}.evil\" alt=\"x\" width=\"1\" height=\"1\">" \
     "<img src=\"${ICO%.png}\" alt=\"x\" width=\"1\" height=\"1\">" \
     '<img src="https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/../../../../attacker/x.png" alt="x" width="1" height="1">' \
     '<p style="background:url(https://raw.githubusercontent.com/attacker/x.png)">x</p>' \
-    '<style>p{background:url(https://img.icons8.com/color/24/other.png)}</style>' \
+    '<style>p{background:url(https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/other.png)}</style>' \
     '<style>p{background:url("https://github.com/attacker/x.png")}</style>' \
     "<p style=\"background:url(${RAW}X)\">x</p>"; do
     reset_src
@@ -395,8 +405,8 @@ for el in "<img src=\"$RAW\" alt=\"x\" width=\"1\" height=\"1\">" "<img src=\"$I
 done
 reset_src
 # a prefix added to the reviewed list is accepted; the list is the only authority
-printf '<img src="https://img.icons8.com/color/24/other.png" alt="x" width="1" height="1">\n' >>"$S/mobile_signature.html"
-echo "https://img.icons8.com/color/24/other.png" >>"$S/scripts/allowed-images.txt"
+printf '<img src="https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/other.png" alt="x" width="1" height="1">\n' >>"$S/mobile_signature.html"
+echo "https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/other.png" >>"$S/scripts/allowed-images.txt"
 if run_src; then echo "PASS: a prefix added to allowed-images.txt is accepted"; else
     echo "FAIL: listed image prefix rejected"
     cat "$W/out"
@@ -412,7 +422,7 @@ if run_src; then
 else echo "PASS: a listed host without an image prefix is refused ($(grep -m1 FAIL "$W/out"))"; fi
 cp "$ROOT/scripts/allowed-hosts.txt" "$S/scripts/allowed-hosts.txt"
 reset_src
-for bad_list in "http://img.icons8.com/color/24/x.png" "https://attacker.example/x.png" "img.icons8.com/x.png" "https://img.icons8.com/color/24/x y.png" "https://img.icons8.com/a/../x.png" "https://img.icons8.com/a%2fb.png"; do
+for bad_list in "http://raw.githubusercontent.com/x.png" "https://attacker.example/x.png" "raw.githubusercontent.com/x.png" "https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/x y.png" "https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/a/../x.png" "https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/a%2fb.png"; do
     cp "$ROOT/scripts/allowed-images.txt" "$S/scripts/allowed-images.txt"
     echo "$bad_list" >>"$S/scripts/allowed-images.txt"
     if run_src; then
