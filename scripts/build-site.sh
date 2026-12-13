@@ -121,6 +121,13 @@ cat >"$DIST/copy.js" <<'JS'
 
     function say(msg) { status.textContent = msg; }
 
+    // Put the clean source HTML on the clipboard, not the browser's styled serialization of the selection.
+    function onCopy(e) {
+      e.clipboardData.setData('text/html', sig.innerHTML);
+      e.clipboardData.setData('text/plain', sig.innerText || sig.textContent);
+      e.preventDefault();
+    }
+
     function selectCopy() {
       try {
         var range = document.createRange();
@@ -128,7 +135,12 @@ cat >"$DIST/copy.js" <<'JS'
         var sel = window.getSelection();
         sel.removeAllRanges();
         sel.addRange(range);
-        return document.execCommand('copy') === true;
+        document.addEventListener('copy', onCopy);
+        try {
+          return document.execCommand('copy') === true;
+        } finally {
+          document.removeEventListener('copy', onCopy);
+        }
       } catch (e) {
         return false;
       }
