@@ -191,5 +191,8 @@ cat >"$DIST/_headers" <<'H'
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+/copy.js
+  Cache-Control: no-cache
 H
 echo "built $DIST"

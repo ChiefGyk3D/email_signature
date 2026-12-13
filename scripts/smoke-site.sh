@@ -172,6 +172,12 @@ if [ "$CODE" = 200 ] && [[ "$jc" =~ [Jj]ava[Ss]cript|ecmascript ]] && hdr js x-c
 else bad "$n GET /copy.js status=$CODE content-type=${jc:-none} nosniff=$(hdr js x-content-type-options | head -n1)"; fi
 n=$((n + 1))
 
+# a browser must revalidate copy.js on every load, or it keeps an old copy after a deploy
+if hdr js cache-control | grep -qi 'no-cache'; then
+    pass "$n /copy.js Cache-Control has no-cache"
+else bad "$n /copy.js Cache-Control lacks no-cache (got: $(hdr js cache-control | head -n1))"; fi
+n=$((n + 1))
+
 fetch nf /this-page-does-not-exist
 if [ "$CODE" != 404 ]; then
     bad "$n unknown path status=$CODE (want 404)"

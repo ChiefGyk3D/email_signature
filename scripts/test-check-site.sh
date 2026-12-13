@@ -66,6 +66,16 @@ grep -q 'jxstdev/index.html: <img src> host raw.githubusercontent.com' "$W/out" 
 rebuild
 expect_pass "restored after img-src removal"
 
+sed -i '/Cache-Control/d' "$DIST/_headers"
+expect_fail "missing /copy.js no-cache rule"
+rebuild
+expect_pass "restored after missing /copy.js rule"
+
+sed -i 's#Cache-Control: no-cache#Cache-Control: max-age=14400#' "$DIST/_headers"
+expect_fail "/copy.js rule without no-cache"
+rebuild
+expect_pass "restored after /copy.js cache change"
+
 sed -i '/Content-Security-Policy/d' "$DIST/_headers"
 expect_fail "missing CSP"
 rebuild

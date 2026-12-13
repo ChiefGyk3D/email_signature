@@ -50,7 +50,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/copy.js":
             js = (dist / "copy.js").read_bytes()
             if mode == "js_diff": js = js[:-1] + b"X"
-            return self.out(200, "text/javascript", js, True)
+            return self.out(200, "text/javascript", js, True, False, True, csp, mode != "js_cacheable")
         if mode == "soft200": return self.out(200, "text/html", b"<p>soft</p>", True)
         # the unknown-path 404 serves the artifact's 404.html; plant a headerless,
         # wrong-CSP, duplicate-CSP or wrong-body one
@@ -60,12 +60,14 @@ class H(BaseHTTPRequestHandler):
         if mode == "nf_stale": nfbody = nfbody + b" "
         self.out(404, "text/html; charset=utf-8", nfbody, mode not in ("nf_nonosniff", "nf_noheaders"),
                  mode == "nf_dupcsp", mode != "nf_noheaders" and mode != "nf_nocsp", "default-src *" if mode == "nf_wrongcsp" else csp)
-    def out(self, code, ct, body, nosniff, dup=False, csp_on=True, csp_value=csp):
+    def out(self, code, ct, body, nosniff, dup=False, csp_on=True, csp_value=csp, nocache=False):
         self.send_response(code)
         self.send_header("Content-Type", ct)
         if csp_on: self.send_header("Content-Security-Policy", csp_value)
         if dup: self.send_header("Content-Security-Policy", "default-src 'none'")
         if nosniff: self.send_header("X-Content-Type-Options", "nosniff")
+        if nocache: self.send_header("Cache-Control", "no-cache")
+        elif self.path == "/copy.js": self.send_header("Cache-Control", "public, max-age=14400, must-revalidate")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -138,6 +140,7 @@ expect_fail byte_diff "page one byte different from the verified artifact"
 expect_fail old_page "older page (stale content)"
 expect_fail root_diff "landing page differing from the artifact"
 expect_fail js_diff "copy.js differing from the artifact"
+expect_fail js_cacheable "copy.js served without Cache-Control no-cache"
 expect_fail soft200 "unknown path returning 200"
 expect_fail nf_noheaders "404 without CSP and nosniff"
 expect_fail nf_nocsp "404 without a Content-Security-Policy header"
