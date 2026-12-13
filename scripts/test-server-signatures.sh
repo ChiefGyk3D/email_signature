@@ -42,6 +42,8 @@ no_newline() { [ "$(wc -l <"$1")" -eq 0 ] && ! grep -q "$(printf '\r')" "$1"; }
 under_limit() { [ "$(wc -c <"$1")" -lt 4800 ]; }
 no_style() { ! grep -q '<style' "$1"; }
 has_bgcolor() { grep -q 'bgcolor="#' "$1"; }
+# The server file must not add a bgcolor the mobile file lacks.
+no_added_bgcolor() { [ "$(grep -o 'bgcolor=' "$2" | wc -l)" -le "$(grep -o 'bgcolor=' "$1" | wc -l)" ]; }
 
 n=0
 for pair in "mobile_signature.html server_signature.html" "jxstdev_mobile_signature.html jxstdev_server_signature.html"; do
@@ -59,7 +61,11 @@ for pair in "mobile_signature.html server_signature.html" "jxstdev_mobile_signat
     check "$2: no <style" no_style "$s"
     check "$2: no newline" no_newline "$s"
     check "$2: under 4800 characters" under_limit "$s"
-    check "$2: bgcolor present" has_bgcolor "$s"
+    if [ "$2" = "server_signature.html" ]; then
+        check "$2: bgcolor present (dark card)" has_bgcolor "$s"
+    else
+        check "$2: adds no bgcolor the mobile file lacks" no_added_bgcolor "$m" "$s"
+    fi
     check "$2: has the mobile line" grep -q 'Sent from Mobile, apologies for any typos' "$s"
 done
 [ "$n" -eq 2 ] || {

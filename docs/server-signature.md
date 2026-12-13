@@ -7,7 +7,7 @@
 The rule appends the signature only for mobile and other non-desktop senders, so each server file carries the mobile layout: the bgcolor attributes, the "Sent from Mobile, apologies for any typos" line and the same links, images and text as its mobile file. The server files are hand-built with compact inline styles (no `<style>`, no newlines), because the mobile files are 5000+ characters and the rule limit is 5000. `scripts/test-server-signatures.sh` checks each server file against its mobile file (same hrefs and img srcs in order, same visible text, under 4800 characters).
 
 - `server_signature.html` from `mobile_signature.html`
-- `jxstdev_server_signature.html` from `jxstdev_mobile_signature.html`. The mobile layout has no dark background, so its bgcolor is white (`#FFFFFF`).
+- `jxstdev_server_signature.html` from `jxstdev_mobile_signature.html`. Its mobile layout has no background, so the server file adds no bgcolor either.
 
 `scripts/make-server-signature.sh MOBILE SERVER` is an optional generator that only strips line breaks and inter-tag whitespace. Today it refuses both mobile files, which are over 4800 after that. Print the rule command for the second person with `scripts/make-rule-command.sh user@example.com jxstdev_server_signature.html`.
 
