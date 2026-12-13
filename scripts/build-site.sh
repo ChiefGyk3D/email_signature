@@ -121,29 +121,41 @@ cat >"$DIST/copy.js" <<'JS'
 
     function say(msg) { status.textContent = msg; }
 
-    function fallback() {
+    function selectCopy() {
       try {
         var range = document.createRange();
         range.selectNodeContents(sig);
         var sel = window.getSelection();
         sel.removeAllRanges();
         sel.addRange(range);
-        say(document.execCommand('copy') ? 'Copied' : FAIL);
+        return document.execCommand('copy') === true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function clipboardCopy() {
+      var html = sig.innerHTML;
+      var text = sig.innerText || sig.textContent;
+      if (!(navigator.clipboard && window.ClipboardItem && navigator.clipboard.write)) {
+        say(FAIL);
+        return;
+      }
+      try {
+        navigator.clipboard.write([new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([text], { type: 'text/plain' })
+        })]).then(function () { say('Copied'); }, function () { say(FAIL); });
       } catch (e) {
         say(FAIL);
       }
     }
 
     button.addEventListener('click', function () {
-      var html = sig.innerHTML;
-      var text = sig.innerText || sig.textContent;
-      if (navigator.clipboard && window.ClipboardItem && navigator.clipboard.write) {
-        navigator.clipboard.write([new ClipboardItem({
-          'text/html': new Blob([html], { type: 'text/html' }),
-          'text/plain': new Blob([text], { type: 'text/plain' })
-        })]).then(function () { say('Copied'); }, fallback);
+      if (selectCopy()) {
+        say('Copied');
       } else {
-        fallback();
+        clipboardCopy();
       }
     });
   }
