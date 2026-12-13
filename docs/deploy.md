@@ -1,7 +1,7 @@
 # Deploying the signature page to Cloudflare Pages
 
 `.github/workflows/deploy.yml` publishes the page to the Pages project
-`signature`, served at `https://signature.chiefgyk3d.app`. It runs on a push to
+`signature`, a Cloudflare Pages site built from this repository and served on your own hostname. It runs on a push to
 `main` and on a manual run, never on a pull request. It is not a required check;
 `CI green` stays the only gate. This is a small local copy of the pattern in
 no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
@@ -105,7 +105,7 @@ no-php-no-cry; it is to be swapped for the shared GYST pages-deploy workflow.
    allow-list. If a host is missing, the first run blocks it and the log names it
    (nothing was sent): add `host:443` to `allowed-endpoints` and re-run.
 4. `smoke` runs only when `deploy` published. It runs
-   `scripts/smoke-site.sh https://signature.chiefgyk3d.app site` with the
+   `scripts/smoke-site.sh https://<your-signature-site> site` with the
    downloaded artifact. Every page and `copy.js` served must match the
    artifact's sha256; `/copy.js` must also carry `Cache-Control: no-cache`; the CSP and `X-Content-Type-Options: nosniff` of each
    page, `copy.js` and the 404 for an unknown path must match the artifact's
@@ -150,9 +150,13 @@ the two names.
   `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`), no wildcard,
   never one matching `:pull_request`.
 - Set the three repository variables above, then run Deploy by hand from `main`.
-- Custom domain: attach `signature.chiefgyk3d.app` to the Pages project in the
-  dashboard (it creates the DNS record). Done means the domain shows active and
-  the public URL serves the page.
+- Custom domain: in the Cloudflare dashboard, attach your own hostname to the
+  Pages project (Custom domains), then create the proxied CNAME for that
+  hostname pointing at the project's Pages address. Done means the domain
+  shows active and the public URL serves the page.
+- Cache rule: if the zone's Browser Cache TTL overrides the page's `no-cache`
+  header on `/copy.js`, add a cache rule for that path with the browser TTL set
+  to respect origin.
 
 ## Rolling back
 
