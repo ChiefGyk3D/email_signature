@@ -118,8 +118,13 @@ for kind in ("desktop", "mobile"):
     if n != want: errs.append('id="signature-%s" count=%d (want %d)' % (kind, n, want))
 if raw.count('id="signature"') != 0: errs.append('stray id="signature"')
 scripts = []
+rich, source = [], []
 class P(HTMLParser):
     def handle_starttag(s, tag, attrs):
+        if tag == "button":
+            for k, v in attrs:
+                if k == "data-copy-target": rich.append(v)
+                if k == "data-source-target": source.append(v)
         if tag == "script":
             scripts.append(dict(attrs).get("src"))
         for k, v in attrs:
@@ -128,6 +133,9 @@ class P(HTMLParser):
             if k.lower() in ("src", "href") and v and v.strip().lower().startswith("javascript:"):
                 errs.append("javascript: URL")
 P().feed(raw)
+want_btn = sorted("signature-" + k for k in ("desktop", "mobile")) if want else []
+if sorted(rich) != want_btn: errs.append("Copy buttons=%r (want %r)" % (rich, want_btn))
+if sorted(source) != want_btn: errs.append("Copy HTML code buttons=%r (want %r)" % (source, want_btn))
 if scripts != want_scripts: errs.append("script tags=%r (want exactly %r)" % (scripts, want_scripts))
 print(errs[0] if errs else "")
 PY
@@ -153,7 +161,7 @@ for slug in $SLUGS; do
     else
         msg="$(body_check "$W/p_$slug.b" 1)"
         if [ -z "$msg" ]; then
-            pass "$n /$slug/ is 200 HTML, CSP, nosniff, one desktop and one mobile block, only /copy.js"
+            pass "$n /$slug/ is 200 HTML, CSP, nosniff, one desktop and one mobile block with one Copy and one Copy HTML code button each, only /copy.js"
         else bad "$n /$slug/: $msg"; fi
         if same_bytes "p_$slug" "$slug/index.html"; then
             pass "$n /$slug/ is byte for byte the verified page"

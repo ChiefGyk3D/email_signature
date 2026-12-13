@@ -39,6 +39,8 @@ class H(BaseHTTPRequestHandler):
             if mode == "old_page" and path == "/jxstdev/": body = body.replace(b"Copy", b"Kopy", 1)
             if mode == "root_diff" and path == "/": body = body.replace(b"<title>", b"<title>x", 1)
             if mode == "extra_script": body = body.replace(b"</body>", b'<script src="/copy.js"></script></body>')
+            if mode == "no_source_btn" and path == "/chiefgyk3d/":
+                body = body.replace(b"data-source-target", b"data-x", 1)
             if mode == "handler": body = body.replace(b"<main>", b'<main><a onclick="x()" href="/">x</a>')
             if mode == "dup_block" and path == "/jxstdev/":
                 body = body.replace(b'<div id="signature-mobile">', b'<div id="signature-mobile"></div><div id="signature-mobile">')
@@ -129,6 +131,7 @@ bash "$ROOT/scripts/smoke-site.sh" http://example.com >/dev/null 2>&1
 expect_fail dup_csp "duplicate CSP header"
 expect_fail no_nosniff "missing nosniff"
 expect_fail extra_script "second script tag"
+expect_fail no_source_btn "person page missing a Copy HTML code button"
 expect_fail handler "inline on* handler"
 expect_fail missing_person "missing person page (/jxstdev/ 404)"
 expect_fail dup_block "duplicated signature block on a person page"

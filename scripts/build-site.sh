@@ -44,6 +44,7 @@ CSS = """
   .card h2 { margin-top: 0; }
   .card p { margin: 0 0 12px; }
   .btn, .copy { display: block; box-sizing: border-box; width: 100%; min-height: 56px; margin: 0 0 12px; padding: 14px 16px; font-size: 20px; line-height: 1.2; font-weight: bold; font-family: inherit; text-align: center; text-decoration: none; color: #000000; background: #FBB03B; border: 0; border-radius: 8px; }
+  .copy.source { color: #FBB03B; background: #1A1A1A; border: 2px solid #FBB03B; }
   .btn:focus-visible, .copy:focus-visible, a:focus-visible { outline: 3px solid #FFFFFF; outline-offset: 3px; }
   .status { min-height: 28px; margin: 0 0 20px; color: #FBB03B; font-weight: bold; }
   #signature-desktop, #signature-mobile { overflow-x: auto; padding: 4px 0; }
@@ -100,7 +101,9 @@ def block(kind, label, src, p):
     head = ('<h2>%s signature</h2>\n'
             '<button type="button" class="copy" data-copy-target="signature-%s" data-status-target="status-%s">Copy %s signature</button>\n'
             '<p class="status" id="status-%s" role="status" aria-live="polite"></p>\n'
-            % (label, kind, kind, kind, kind))
+            '<button type="button" class="copy source" data-source-target="signature-%s" data-status-target="status-source-%s">Copy HTML code (Thunderbird, Betterbird)</button>\n'
+            '<p class="status" id="status-source-%s" role="status" aria-live="polite"></p>\n'
+            % (label, kind, kind, kind, kind, kind, kind, kind))
     # The light preview box wraps the signature div from outside: copy.js reads only
     # the inner #signature-K div, so the box is never copied.
     open_box, close_box = ('<div class="light-preview">', '</div>') if p["light"] else ("", "")
@@ -180,8 +183,63 @@ cat >"$DIST/copy.js" <<'JS'
     });
   }
 
+  // Thunderbird and Betterbird take HTML SOURCE in a plain text box: copy the
+  // signature's innerHTML as text/plain only.
+  function wireSource(button) {
+    var sig = document.getElementById(button.getAttribute('data-source-target'));
+    var status = document.getElementById(button.getAttribute('data-status-target'));
+    if (!sig || !status) { return; }
+
+    function say(msg) { status.textContent = msg; }
+
+    function onCopy(e) {
+      e.clipboardData.setData('text/plain', sig.innerHTML);
+      e.preventDefault();
+    }
+
+    function selectCopy() {
+      try {
+        var range = document.createRange();
+        range.selectNodeContents(sig);
+        var sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.addEventListener('copy', onCopy);
+        try {
+          return document.execCommand('copy') === true;
+        } finally {
+          document.removeEventListener('copy', onCopy);
+        }
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function clipboardCopy() {
+      if (!(navigator.clipboard && navigator.clipboard.writeText)) {
+        say(FAIL);
+        return;
+      }
+      try {
+        navigator.clipboard.writeText(sig.innerHTML).then(function () { say('Copied HTML code'); }, function () { say(FAIL); });
+      } catch (e) {
+        say(FAIL);
+      }
+    }
+
+    button.addEventListener('click', function () {
+      if (selectCopy()) {
+        say('Copied HTML code');
+      } else {
+        clipboardCopy();
+      }
+    });
+  }
+
   var buttons = document.querySelectorAll('button[data-copy-target]');
   for (var i = 0; i < buttons.length; i++) { wire(buttons[i]); }
+  var sources = document.querySelectorAll('button[data-source-target]');
+  for (var j = 0; j < sources.length; j++) { wireSource(sources[j]); }
 }());
 JS
 
