@@ -8,6 +8,7 @@ A responsive, dark-card email signature template in HTML for personal branding. 
 - [Features](#features)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Using the signatures](#using-the-signatures)
 - [Customization](#customization)
 - [Adding New Social Links](#adding-new-social-links)
 - [Files Included](#files-included)
@@ -55,6 +56,13 @@ A responsive, dark-card email signature template in HTML for personal branding. 
 2. Follow the same steps as desktop version
 
 > **Note**: Some email clients (Gmail, Outlook) may strip certain CSS. Always test your signature after installation.
+
+---
+
+## Using the signatures
+
+- **Mobile and Windows senders (Exchange rule):** an Exchange Online mail flow rule appends the compact `server_signature.html` to mail sent from your address. Windows Outlook with its own signature turned off gets it like mobile; leave the phone signature boxes empty. Outlook mobile's signature field is plain text (community reports; Microsoft documents no rich text there), so the server rule is used instead. Setup: [docs/server-signature.md](docs/server-signature.md).
+- **Thunderbird and Betterbird:** open Account Settings, pick the identity (for example user@example.com), go to Signature text, tick Use HTML, and paste the HTML from the copy page's Copy HTML code button. These steps follow Mozilla's Signatures support page. The Exchange rule skips these clients so you do not get two signatures.
 
 ---
 

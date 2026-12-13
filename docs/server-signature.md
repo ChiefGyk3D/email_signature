@@ -11,7 +11,15 @@ The rule appends the signature only for mobile and other non-desktop senders, so
 
 `scripts/make-server-signature.sh MOBILE SERVER` is an optional generator that only strips line breaks and inter-tag whitespace. Today it refuses both mobile files, which are over 4800 after that. Print the rule command for the second person with `scripts/make-rule-command.sh user@example.com jxstdev_server_signature.html`.
 
-Thunderbird and Betterbird exception (header strings unverified until tested on real messages): the rule should not apply when the User-Agent header matches `Thunderbird|Betterbird`, because those desktop clients add their own signature. Unverified: the header name, the exact value Thunderbird and Betterbird send through the Exchange route, and that the rule's header-matches condition sees it.
+Windows Outlook with its own signature turned off gets the server signature like mobile. Leave the phone signature boxes empty.
+
+To make the one-line version for the admin center, paste the file as one line: `tr -d '\n' < server_signature.html | wc -c` shows its length (under 5000), and `tr -d '\n' < server_signature.html | xclip -selection clipboard` puts it on the clipboard (use `pbcopy` on macOS, `clip.exe` on Windows).
+
+## Status: verified and not verified
+
+Verified: the owner reported this setup working on 2026-12-12 (Exchange admin center route, rule enabled, fresh message to a second address).
+
+Not verified: the per-client header strings were not recorded. The Thunderbird and Betterbird exception relies on those clients sending those words in the `User-Agent` header, and on the rule's header condition seeing it.
 
 ## Apply it
 
@@ -33,21 +41,25 @@ Thunderbird and Betterbird exception (header strings unverified until tested on 
 
 ## Apply it without PowerShell (Exchange admin center)
 
-1. Open `admin.exchange.microsoft.com`, then Mail flow > Rules > Add a rule > Create a new rule.
-2. Name it `Signature`. Apply this rule if: The sender, is this person (your sending address).
-3. Do the following: Apply a disclaimer to the message, append, Enter text. Paste the raw contents of `server_signature.html` (one long line is intended: it keeps the HTML under the 5000-character limit). Fallback action: Ignore.
-4. Do not add an "Except if" rule on the signature text. A reply quotes your earlier signed message, so that exception skips the signature on replies (seen 2026-12-12).
-5. On the Next page, leave the rule mode on Enforce, save, then turn the rule's Status toggle to Enabled.
+The working configuration (reported working 2026-12-12):
+
+1. Open `admin.exchange.microsoft.com`, then Mail flow > Rules. Create a new rule, or edit the existing one, named `Signature`.
+2. Apply this rule if: The sender is the signing address (your sending address).
+3. Do the following: Apply a disclaimer to the message, Append. Text: the contents of `server_signature.html` as one line (one long line is intended: it keeps the HTML under the 5000-character limit). Run `scripts/make-rule-command.sh` only for the PowerShell route; the admin center route pastes the one-line file. Fallback action: Ignore.
+4. Except if: choose `The message headers...`, then `matches these text patterns`. Click the blue `Enter text` link at the start of the row and enter the header name `User-Agent`. The row then reads: User-Agent message header matches 'Thunderbird' or 'Betterbird'. Add the patterns `Thunderbird` and `Betterbird`. Save stays disabled until the header name is entered.
+5. On the Next page keep the rule mode on Enforce, save, then turn Enabled on.
 6. Wait a few minutes and send a fresh message to a second address you control.
 
-Observed 2026-12-12: nothing was added until the rule was enabled, and it worked after that. Whether Test without Policy Tips applies the disclaimer is unconfirmed; to be safe, use Enforce for the first test (the rule only matches your sender).
+Why a header exception and not a body-text one: an exception on text in the body skips replies that quote an old signature, so the signature would vanish on replies. A header exception looks at the sending client instead, so replies still get the signature, while Thunderbird and Betterbird (which add their own signature) are skipped.
+
+Observed 2026-12-12: nothing was added until the rule was enabled, and it worked after that. Whether Test without Policy Tips applies the disclaimer is unconfirmed; use Enforce for the first test (the rule only matches your sender).
 
 ## Verified (Microsoft Learn, read 2026-12-10)
 
 - The disclaimer HTML is limited to 5000 characters including tags.
 - HTML, inline CSS and IMG tags are supported.
 - `-From` scopes the rule to a sender.
-- An exception on text in the message (`-ExceptIfSubjectOrBodyContainsWords`) skips matching messages. That also skips replies that quote your old signature, so this setup does not use one.
+- An exception on text in the message (`-ExceptIfSubjectOrBodyContainsWords`) skips matching messages. That also skips replies that quote your old signature, so this setup uses a header exception instead.
 
 ## Not verified
 

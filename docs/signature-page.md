@@ -1,6 +1,6 @@
 # Signature copy site
 
-A small static site for https://signature.chiefgyk3d.app with no third-party scripts, fonts or trackers.
+A small static site (the copy page, a Cloudflare Pages site built from this repository) with no third-party scripts, fonts or trackers. The page is dark only.
 
 | Path | Content |
 |---|---|
@@ -12,6 +12,10 @@ A small static site for https://signature.chiefgyk3d.app with no third-party scr
 Each signature sits in `<div id="signature-desktop">` or `<div id="signature-mobile">`, inserted verbatim from the source file. On a phone, paste the MOBILE version into Outlook mobile (it may flatten some styling).
 
 Each block has two buttons. **Copy** puts the rendered signature on the clipboard as rich content (`text/html` plus `text/plain`), for Outlook and other rich editors. **Copy HTML code (Thunderbird, Betterbird)** puts the signature's HTML source (the `innerHTML` of the block, the same string the rich copy uses) on the clipboard as `text/plain` only, because those clients take HTML source in a plain text box. Each built person page must hold exactly one of each button per block (desktop and mobile); `scripts/check-site.sh` and `scripts/smoke-site.sh` both assert it. The new button's status line is `status-source-<kind>`.
+
+## Cache rule note
+
+The `_headers` rule gives `/copy.js` `Cache-Control: no-cache`, but the zone's Browser Cache TTL setting can override that header, so browsers keep an old copy of the script. A cache rule for `/copy.js` with the browser TTL set to respect origin fixed it. After a deploy, `scripts/smoke-site.sh` checks the served header.
 
 ## Thunderbird and Betterbird
 
@@ -55,7 +59,7 @@ Content-Security-Policy: default-src 'none'; img-src https://raw.githubuserconte
 
 `style-src 'unsafe-inline'` is needed because the signature is email HTML that styles itself with inline `style` attributes. Scripts stay locked to `'self'`, with no inline script.
 
-`img-src` is `https://raw.githubusercontent.com` only (owner decision). Every signature image is served from this repo's raw host (`icons/` and `assets/`), so the preview page shows all of them. `scripts/check-site.sh` fails when any built page has an `<img src>` host that is missing from the page CSP `img-src`, so an image can no longer silently show as alt text. Exact image URLs stay limited by `scripts/allowed-images.txt`. JxstDev's copies of the third-party icons are documented in `docs/jxstdev-assets.md`.
+`img-src` is `https://raw.githubusercontent.com` only (owner decision, the one-host image policy). Every signature image is served from this repository's raw host: `assets/` and `icons/`, including `icons/jxstdev/` (see `docs/jxstdev-assets.md`). The preview page shows all of them. `scripts/check-site.sh` fails when any built page has an `<img src>` host that is missing from the page CSP `img-src`, so an image can no longer silently show as alt text. Exact image URLs stay limited by `scripts/allowed-images.txt`. JxstDev's copies of the third-party icons are documented in `docs/jxstdev-assets.md`.
 
 A person can be flagged as a light signature with a sixth field `light` in `scripts/people.txt`. Their signature blocks are wrapped in a preview box (background `#D9D9D9`, padding 16px, border radius 8px) on the dark page. The box wraps the `<div id="signature-...">` from outside, so `copy.js` copies only the signature itself.
 
