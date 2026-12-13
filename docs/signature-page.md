@@ -38,12 +38,12 @@ Three more rules apply:
 ## Content Security Policy
 
 ```
-Content-Security-Policy: default-src 'none'; img-src https://raw.githubusercontent.com https://img.icons8.com https://cdn.masto.host; style-src 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+Content-Security-Policy: default-src 'none'; img-src https://raw.githubusercontent.com; style-src 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 ```
 
 `style-src 'unsafe-inline'` is needed because the signature is email HTML that styles itself with inline `style` attributes. Scripts stay locked to `'self'`, with no inline script.
 
-`img-src` names the three hosts the signature images come from: `raw.githubusercontent.com`, `img.icons8.com` and `cdn.masto.host`. All three are in `scripts/allowed-hosts.txt`, and `scripts/check-site.sh` fails when any built page has an `<img src>` host that is missing from the page CSP `img-src`, so an image can no longer silently show as alt text. Exact image URLs stay limited by `scripts/allowed-images.txt`.
+`img-src` is `https://raw.githubusercontent.com` only (owner decision). Every signature image is served from this repo's raw host (`icons/` and `assets/`), so the preview page shows all of them. `scripts/check-site.sh` fails when any built page has an `<img src>` host that is missing from the page CSP `img-src`, so an image can no longer silently show as alt text. Exact image URLs stay limited by `scripts/allowed-images.txt`. JxstDev's copies of the third-party icons are documented in `docs/jxstdev-assets.md`.
 
 A person can be flagged as a light signature with a sixth field `light` in `scripts/people.txt`. Their signature blocks are wrapped in a preview box (background `#D9D9D9`, padding 16px, border radius 8px) on the dark page. The box wraps the `<div id="signature-...">` from outside, so `copy.js` copies only the signature itself.
 

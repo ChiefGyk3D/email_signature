@@ -13,8 +13,6 @@ links.chiefgyk3d.com
 social.chiefgyk3d.com
 discord.chiefgyk3d.com
 pics.chiefgyk3d.com
-cdn.masto.host
-img.icons8.com
 bsky.app
 twitch.tv
 kick.com

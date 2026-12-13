@@ -175,7 +175,7 @@ JS
 
 cat >"$DIST/_headers" <<'H'
 /*
-  Content-Security-Policy: default-src 'none'; img-src https://raw.githubusercontent.com https://img.icons8.com https://cdn.masto.host; style-src 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; img-src https://raw.githubusercontent.com; style-src 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   Permissions-Policy: camera=(), microphone=(), geolocation=()

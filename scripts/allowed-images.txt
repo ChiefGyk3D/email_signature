@@ -9,25 +9,7 @@
 # encoded dot, slash or backslash, and browser normalization may not change it.
 # Seeded 2026-12-12 from the distinct img src and CSS url() values of the four
 # signature source files (the sources hold no CSS url()); nothing else added.
-https://cdn.masto.host/socialchiefgyk3dcom/accounts/avatars/109/268/597/379/110/484/original/2a1dbefce11b4c4d.png
-https://img.icons8.com/color/20/000000/discord-logo.png
-https://img.icons8.com/color/20/000000/tiktok.png
-https://img.icons8.com/color/20/000000/twitch.png
-https://img.icons8.com/color/20/000000/youtube-play.png
-https://img.icons8.com/color/20/matrix-logo.png
-https://img.icons8.com/color/24/000000/discord-logo.png
-https://img.icons8.com/color/24/000000/tiktok.png
-https://img.icons8.com/color/24/000000/twitch.png
-https://img.icons8.com/color/24/000000/youtube-play.png
-https://img.icons8.com/color/24/matrix-logo.png
-https://img.icons8.com/external-tal-revivo-color-tal-revivo/20/external-mastodon-is-an-online-self-hosted-social-media-and-social-networking-service-logo-color-tal-revivo.png
-https://img.icons8.com/external-tal-revivo-color-tal-revivo/24/external-mastodon-is-an-online-self-hosted-social-media-and-social-networking-service-logo-color-tal-revivo.png
-https://img.icons8.com/fluency/20/bluesky.png
-https://img.icons8.com/fluency/24/bluesky.png
-https://img.icons8.com/material-outlined/20/000000/github.png
-https://img.icons8.com/material-outlined/24/000000/github.png
-https://img.icons8.com/pulsar-line/20/threads.png
-https://img.icons8.com/pulsar-line/24/threads.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/assets/jxstdev-avatar.png
 https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/assets/renegade-tux-160.png
 https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/bluesky.png
 https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/discord.png
@@ -41,5 +23,23 @@ https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/ti
 https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/twitch.png
 https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/amber/youtube.png
 https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/instagram.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/bluesky-20.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/bluesky-24.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/discord-20.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/discord-24.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/github-20.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/github-24.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/mastodon-20.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/mastodon-24.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/matrix-20.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/matrix-24.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/threads-20.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/threads-24.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/tiktok-20.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/tiktok-24.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/twitch-20.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/twitch-24.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/youtube-20.png
+https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/jxstdev/youtube-24.png
 https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/kick.png
 https://raw.githubusercontent.com/ChiefGyk3D/email_signature/main/icons/pixelfed.png
