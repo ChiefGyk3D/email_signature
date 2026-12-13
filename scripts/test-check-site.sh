@@ -210,6 +210,9 @@ built_fail "unclosed <a> before the Copy button (landing)" index.html '<main>' "
 built_fail "unclosed <a> before the Copy button (person page)" chiefgyk3d/index.html '<h1>' "$A<h1>"
 built_fail "unclosed <style> in the head" jxstdev/index.html '</style>' ''
 built_fail "Copy button inside the desktop region" jxstdev/index.html '<div id="signature-desktop">' '<div id="signature-desktop"><button type="button" data-copy-target="signature-desktop">x</button>'
+built_fail "Copy HTML code button missing (desktop)" chiefgyk3d/index.html 'data-source-target="signature-desktop"' 'data-x="signature-desktop"'
+built_fail "Copy HTML code button inside the mobile region" jxstdev/index.html '<div id="signature-mobile">' '<div id="signature-mobile"><button type="button" data-source-target="signature-mobile">x</button>'
+built_fail "Copy HTML code button targeting the wrong block" jxstdev/index.html 'data-source-target="signature-mobile"' 'data-source-target="signature-desktop"'
 built_fail "/copy.js script inside the mobile region" chiefgyk3d/index.html '<script src="/copy.js" defer></script>' '' '<div id="signature-mobile">' '<div id="signature-mobile"><script src="/copy.js" defer></script>'
 built_fail "region end marker not directly after its closing div" chiefgyk3d/index.html '</div><!--/signature-desktop-->' '</div> <!--/signature-desktop-->'
 printf 'x' >"$DIST/_worker.js"

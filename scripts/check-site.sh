@@ -358,10 +358,10 @@ class Page(HTMLParser):
             if tag == "div" and ident in ("signature-desktop", "signature-mobile"):
                 s.region, s.depth = ident[len("signature-"):], len(s.stack)
                 s.opened.append(s.region)
-        elif tag in ("button", "script") or "data-copy-target" in d:
+        elif tag in ("button", "script") or "data-copy-target" in d or "data-source-target" in d:
             s.bad("<%s> inside the %s signature region" % (tag, s.region))
-        if tag == "button" or "data-copy-target" in d:
-            s.buttons.append((tag, d.get("data-copy-target"), s.region, [e for e in s.stack if e in ("a", "button")]))
+        if tag == "button" or "data-copy-target" in d or "data-source-target" in d:
+            s.buttons.append((tag, d.get("data-copy-target"), d.get("data-source-target"), s.region, [e for e in s.stack if e in ("a", "button")]))
         if tag == "script":
             s.scripts.append((d.get("src"), s.region, list(s.stack)))
         if tag not in VOID:
@@ -393,12 +393,16 @@ class Page(HTMLParser):
             s.bad("the signature-%s region is never closed" % s.region)
         if sorted(s.opened) != sorted(want_regions) or sorted(s.closed) != sorted(want_regions):
             s.bad("signature regions opened %s, end markers %s (want exactly %s)" % (sorted(s.opened), sorted(s.closed), sorted(want_regions)))
-        for tag, target, region, inside in s.buttons:
-            if tag != "button" or inside or region:
-                s.bad("Copy control <%s data-copy-target=%s> is inside %s" % (tag, target, ", ".join(inside + ([region] if region else [])) or "other markup"))
-        targets = sorted(b[1] for b in s.buttons)
-        if targets != sorted("signature-" + k for k in want_regions):
-            s.bad("Copy buttons target %s (want one per signature: %s)" % (targets, sorted("signature-" + k for k in want_regions)))
+        for tag, target, source, region, inside in s.buttons:
+            if tag != "button" or inside or region or (target is None) == (source is None):
+                s.bad("Copy control <%s data-copy-target=%s data-source-target=%s> is inside %s or is not exactly one kind of copy button" % (tag, target, source, ", ".join(inside + ([region] if region else [])) or "other markup"))
+        want_targets = sorted("signature-" + k for k in want_regions)
+        targets = sorted(b[1] for b in s.buttons if b[1] is not None)
+        if targets != want_targets:
+            s.bad("Copy buttons target %s (want one per signature: %s)" % (targets, want_targets))
+        sources = sorted(b[2] for b in s.buttons if b[2] is not None)
+        if sources != want_targets:
+            s.bad("Copy HTML code buttons target %s (want one per signature: %s)" % (sources, want_targets))
         if not want_script:
             if s.scripts:
                 s.bad("script tags %s (this page takes no script)" % [x[0] for x in s.scripts])
@@ -465,7 +469,7 @@ pg.finish([], want_script=False)
 low404 = nf.lower()
 if b"<script" in low404:
     errs.append("404.html: must hold no script")
-if re.search(rb"id\s*=\s*[\"']?signature|data-copy-target|<button", low404):
+if re.search(rb"id\s*=\s*[\"']?signature|data-copy-target|data-source-target|<button", low404):
     errs.append("404.html: must hold no signature region and no Copy control")
 if b'href="/"' not in nf:
     errs.append('404.html: must link back to the landing page (href="/")')
@@ -489,6 +493,8 @@ for slug, _, _ in people:
                 errs.append("%s: signature-%s differs from its source file" % (slug, kind))
         if ('data-copy-target="signature-%s"' % kind).encode() not in page:
             errs.append("%s: no copy button for signature-%s" % (slug, kind))
+        if ('data-source-target="signature-%s"' % kind).encode() not in page:
+            errs.append("%s: no Copy HTML code button for signature-%s" % (slug, kind))
 
 for n in notes:
     print("NOTE: " + n)
