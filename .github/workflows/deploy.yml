@@ -49,7 +49,7 @@ jobs:
     outputs:
       ci-run-id: ${{ steps.run.outputs.id }}
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # audit: this job holds no secret; the deploy job is the one that blocks.
           egress-policy: audit
@@ -86,7 +86,7 @@ jobs:
       contents: read
       actions: read # download an artifact of another run (ci.yml)
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # audit, not block: the artifact host name varies per run and cannot
           # be listed without a wildcard. This job holds no secret.
@@ -161,7 +161,7 @@ jobs:
       PINNED_WRANGLER: ${{ github.workspace }}/deploy/node_modules/.bin/wrangler
       SITE_DIR: ${{ github.workspace }}/site
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # block, with an explicit list (no wildcards). The runner's own
           # infrastructure hosts are allowed by the agent. UNMEASURED: it is
@@ -198,7 +198,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Set up Node.js (Wrangler needs 22 or newer)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           package-manager-cache: false
@@ -494,7 +494,7 @@ jobs:
     env:
       SITE_URL: https://signature.chiefgyk3d.app
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # audit, not block: unmeasured (artifact host varies per run).
           egress-policy: audit
